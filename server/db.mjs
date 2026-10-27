@@ -29,7 +29,7 @@ try {
     const olds = fs.readdirSync(backupDir).filter((f) => snapRe.test(f)).sort();
     while (olds.length > 14) fs.unlinkSync(path.join(backupDir, olds.shift()));
   }
-} catch { /* 备份失败不阻断启动 */ }
+} catch (e) { console.warn(`[db] 启动快照失败（不影响服务，但请检查 data/backups/）：${e.message}`); }
 
 db.exec(`
 PRAGMA foreign_keys = ON;
@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS games (
   blind INTEGER NOT NULL DEFAULT 0,          -- 巅峰对决（盲选）
   blue_team_is_1 INTEGER NOT NULL,           -- 1: 队伍1执蓝, 2: 队伍2执蓝
   winner_side TEXT NOT NULL,                 -- 'blue' | 'red'
-  roster1 TEXT,                              -- 本局队伍1阵容 JSON（逐局换人时才有值，null=沿用系列赛阵容）
+  roster1 TEXT,                              -- 本局队伍1阵容 JSON（显式数组=本局生效阵容，null=回退系列赛阵容）
   roster2 TEXT,
   draft TEXT NOT NULL                        -- JSON [{type:'ban'|'pick', side, hero, player?}]
 );

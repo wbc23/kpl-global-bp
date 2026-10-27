@@ -118,30 +118,32 @@ export default function PoolPanel({ state, dispatch }) {
 
   // 搜索框键盘操作：↓ 选中第一个 → ←/→/↑ 移动 → Enter 确认
   const onSearchKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation(); // 只清高亮，不触发上层界面的 Esc 退出（空列表时也应能清）
+      setHi(null);
+      return;
+    }
     if (list.length === 0) return;
     const cols = gridRef.current
       ? (getComputedStyle(gridRef.current).gridTemplateColumns.match(/px/g) || []).length || 5
       : 5;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setHi((h) => (h === null ? 0 : Math.min(h + cols, list.length - 1)));
+      setHi((h) => (h === null || h >= list.length ? 0 : Math.min(h + cols, list.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setHi((h) => (h === null ? null : h - cols < 0 ? null : Math.max(0, h - cols)));
+      setHi((h) => (h === null ? null : h >= list.length ? list.length - 1 : h - cols < 0 ? null : Math.max(0, h - cols)));
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      setHi((h) => (h === null ? null : h === 0 ? list.length - 1 : h - 1)); // 首尾环绕
+      setHi((h) => (h === null ? null : h >= list.length ? list.length - 1 : h === 0 ? list.length - 1 : h - 1)); // 首尾环绕
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      setHi((h) => (h === null ? null : h === list.length - 1 ? 0 : h + 1));
+      setHi((h) => (h === null ? null : h >= list.length ? 0 : h === list.length - 1 ? 0 : h + 1));
     } else if (e.key === 'Enter') {
-      if (hi !== null && list[hi]) {
+      if (hi !== null && hi < list.length && list[hi]) {
         e.preventDefault();
         onHeroClick(list[hi]);
       }
-    } else if (e.key === 'Escape') {
-      e.stopPropagation(); // 只清高亮，不触发上层界面的 Esc 退出
-      setHi(null);
     }
   };
 
@@ -151,13 +153,13 @@ export default function PoolPanel({ state, dispatch }) {
         <div className="filter-group">
           <span className="filter-label">职业</span>
           {['全部', ...ROLES].map((r) => (
-            <button key={r} className={`chip ${role === r ? 'on' : ''}`} onClick={() => setRole(r)}>{r}</button>
+            <button key={r} className={`chip ${role === r ? 'on' : ''}`} onClick={() => { setRole(r); setHi(null); }}>{r}</button>
           ))}
         </div>
         <div className="filter-group">
           <span className="filter-label">分路</span>
           {['全部', ...LANES].map((l) => (
-            <button key={l} className={`chip ${lane === l ? 'on' : ''}`} onClick={() => setLane(l)}>{l}</button>
+            <button key={l} className={`chip ${lane === l ? 'on' : ''}`} onClick={() => { setLane(l); setHi(null); }}>{l}</button>
           ))}
         </div>
         <input

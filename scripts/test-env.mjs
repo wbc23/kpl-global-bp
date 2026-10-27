@@ -1,7 +1,7 @@
 /**
  * 测试环境启动器：与生产完全隔离的端口/数据库/静态目录。
  *   npm run start:test            → http://localhost:9101（库：data/kpl-test.db，静态：dist-test）
- *   npm run start:test -- --reset → 同上，但先删除测试数据库（重新预置战队/选手/赛事）
+ *   npm run start:test -- --reset → 同上，但先删除测试数据库（重新预置战队/选手；赛事不预置，需自行创建）
  * 验证通过后的"同步到生产"见 README「测试环境与同步」一节。
  */
 const fs = await import('node:fs');

@@ -543,7 +543,8 @@ export function globalTrioStats(games) {
 }
 
 /** 全 KPL 五英雄阵容（同队整队英雄集）：key "a|b|c|d|e"（升序）-> { heroes, picks, wins }。
- *  注意整队锁定规则下同系列赛内不会重复，重复只能来自跨系列赛 */
+ *  整队锁定只约束本队同系列赛常规局——对手不受影响、不同系列赛、BO7 第 7 局盲选
+ *  均可出现相同阵容组合（双方选出次数合并统计） */
 export function globalFiveStats(games) {
   const map = new Map();
   for (const g of games) {

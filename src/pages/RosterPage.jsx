@@ -361,6 +361,9 @@ function RosterEditor({ meta, eventId, teamId, initial, onDone }) {
   const [sources, setSources] = useState([]);
   const [sourceId, setSourceId] = useState('');
   const [prefilledFrom, setPrefilledFrom] = useState('');
+  // 用户是否动过名单（手输/删行/批量/清空）：预填拉取返回时据此决定是否自动填入——
+  // 手输保留且不谎称"已预填"；输入后删空也视为已编辑，不再自动覆盖清空意图（C05）
+  const dirtyRef = useRef(false);
   useEffect(() => {
     if (initial) return;
     let alive = true;
@@ -387,8 +390,11 @@ function RosterEditor({ meta, eventId, teamId, initial, onDone }) {
         if (!alive || !cands.length) return;
         setSources(cands);
         setSourceId(String(cands[0].eventId));
-        setRows((cur) => (cur.every((v) => !v.trim()) ? cands[0].players.slice() : cur));
-        setPrefilledFrom(cands[0].eventName);
+        // 仅在用户尚未编辑且当前行为空时自动预填并记录来源；已手输则原样保留、不显示"已预填"
+        if (!dirtyRef.current) {
+          setRows((cur) => (cur.every((v) => !v.trim()) ? cands[0].players.slice() : cur));
+          setPrefilledFrom(cands[0].eventName);
+        }
       } catch { /* 预填拉取失败不影响正常手输 */ }
     })();
     return () => { alive = false; };
@@ -396,19 +402,25 @@ function RosterEditor({ meta, eventId, teamId, initial, onDone }) {
 
   const applySource = () => {
     const s = sources.find((x) => String(x.eventId) === sourceId);
-    if (s) { setRows(s.players.slice()); setPrefilledFrom(s.eventName); }
+    if (s) {
+      // 手动带入也算用户编辑：置 dirty 后，meta 刷新触发的预填 effect 不会在
+      // "名单非空不替换"时把来源提示改回首选来源（R2）
+      dirtyRef.current = true;
+      setRows(s.players.slice());
+      setPrefilledFrom(s.eventName);
+    }
   };
   const team = meta.teams.find((t) => t.id === teamId);
   const ev = meta.events.find((e) => e.id === eventId);
   if (!team || !ev) return null;
 
-  const setRow = (i, v) => { const n = [...rows]; n[i] = v; setRows(n); };
-  const delRow = (i) => setRows(rows.length <= 1 ? [''] : rows.filter((_, j) => j !== i));
+  const setRow = (i, v) => { dirtyRef.current = true; const n = [...rows]; n[i] = v; setRows(n); };
+  const delRow = (i) => { dirtyRef.current = true; setRows(rows.length <= 1 ? [''] : rows.filter((_, j) => j !== i)); };
   const posLabel = (i) => (i < 5 ? `位置${i + 1} · ${DEFAULT_PLAYERS[i]}` : `替补${i - 4}`);
 
   const applyBatch = () => {
     const names = batchText.split(/[\n,，、;；]+/).map((x) => x.trim()).filter(Boolean);
-    if (names.length) setRows(names);
+    if (names.length) { dirtyRef.current = true; setRows(names); }
     setBatchOpen(false);
     setBatchText('');
   };
@@ -447,7 +459,7 @@ function RosterEditor({ meta, eventId, teamId, initial, onDone }) {
             {sources.map((s) => <option key={s.eventId} value={s.eventId}>{s.eventName}（{s.players.length} 人）</option>)}
           </select>
           <button className="btn btn-ghost btn-sm" onClick={applySource}>填入</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => { setRows(['']); setPrefilledFrom(''); }}>清空</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => { dirtyRef.current = true; setRows(['']); setPrefilledFrom(''); }}>清空</button>
         </div>
       )}
 
@@ -486,7 +498,7 @@ function RosterEditor({ meta, eventId, teamId, initial, onDone }) {
       </datalist>
 
       <div className="setup-row">
-        <button className="btn btn-ghost btn-sm" onClick={() => setRows([...rows, ''])}>＋ 加一人</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => { dirtyRef.current = true; setRows([...rows, '']); }}>＋ 加一人</button>
       </div>
       {err && <div className="error-banner">{err}</div>}
       <div className="overlay-actions" style={{ justifyContent: 'flex-start' }}>

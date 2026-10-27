@@ -46,6 +46,13 @@ const notifySeriesSaved = () => window.dispatchEvent(new Event('kpl-series-saved
 const lockSession = (sid) => { savingSessions.add(sid); notifyDraftsChanged(); };
 const unlockSession = (sid) => { savingSessions.delete(sid); notifyDraftsChanged(); };
 
+/** 改判在途的对局集合（模块级：跨弹窗实例与页面卸载存活）。改判请求+刷新完成前，
+ *  任何路径（含离开页面再回来、另开回放）都不得对该局进入 BP 编辑——防止编辑器
+ *  持有改判前的旧胜者、保存时把已改判的胜者写回旧值（R1 跨页面路径） */
+const fixingGames = new Set();
+/** 改判成功通知：挂载中的列表页重拉数据并关闭已过期的回放（其 series 快照早于该改判） */
+const notifyFixApplied = () => window.dispatchEvent(new Event('kpl-fix-applied'));
+
 /** 保存系列赛：继续录入的会话走尾部追加（只写会话建立后新录的局，库内旧局保持
  *  服务端版本——期间通过回放做的修正不会被草稿副本覆盖，局数不符时服务端 409），
  *  新会话走新建；返回系列赛 id */
@@ -76,7 +83,15 @@ async function saveSeriesToDb(meta, games) {
 export default function RecordPage({ heroesById }) {
   const [view, setView] = useState('list'); // list | form | recording
   const [replay, setReplay] = useState(null); // 回放的系列赛对象
+  // 回放弹窗实例 token（C02）：改判在途关闭重开（同场或另一场）时，旧回调不得关掉新回放
+  const replayTokenRef = useRef(0);
+  const replayToken = replayTokenRef.current;
   const [editing, setEditing] = useState(null); // 编辑元数据的系列赛
+  // 元数据编辑弹窗实例 token（C01）：同一行"保存中关闭→重开"会拿到同一 series 引用，
+  // 引用比对不充分——token 每次打开递增，完成回调只操作属于自己的实例
+  const editingTokenRef = useRef(0);
+  const openEdit = (s) => { editingTokenRef.current += 1; setEditing(s); };
+  const editingToken = editingTokenRef.current;
   const [meta, setMeta] = useState(null);
   const [seriesList, setSeriesList] = useState(null);
   const [recording, recDispatch] = useReducer(recordingReducer, null);
@@ -93,6 +108,21 @@ export default function RecordPage({ heroesById }) {
     window.addEventListener('kpl-series-saved', reload);
     return () => window.removeEventListener('kpl-series-saved', reload);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // 改判成功（含离开页面后完成的迟到改判）：重拉列表；打开中的回放持有的 series
+  // 快照已过期，一并失效关闭——用户重开即拿到改判后的数据
+  useEffect(() => {
+    const onFixed = () => {
+      reload();
+      replayTokenRef.current += 1;
+      setReplay(null);
+    };
+    window.addEventListener('kpl-fix-applied', onFixed);
+    return () => window.removeEventListener('kpl-fix-applied', onFixed);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // 回放打开期间对列表内容区启用 inert：阻断键盘焦点绕到背景的回放/编辑/继续录入
+  // 按钮（弹窗内禁用只挡鼠标路径，Tab+Enter 仍可另开回放——复核实测，R1 3.2）
+  const listRef = useRef(null);
+  useEffect(() => { if (listRef.current) listRef.current.inert = !!replay; }, [replay]);
   // 单局 BP 编辑会话（独立 reducer，不与录入草稿互相覆盖）
   const [editGame, setEditGame] = useState(null); // { series, game }
   const [editRec, editDispatch] = useReducer(recordingReducer, null);
@@ -221,6 +251,9 @@ export default function RecordPage({ heroesById }) {
 
   return (
     <div className="page">
+      {/* 回放打开时列表背景 inert（阻断键盘焦点绕到背景按钮，见上方 listRef effect）；
+          display:contents 不影响布局；弹窗（回放/元数据编辑）在容器外保持可交互 */}
+      <div style={{ display: 'contents' }} ref={listRef}>
       <div className="page-head">
         <h2>比赛录入</h2>
         <button className="btn btn-gold" onClick={() => setView('form')}>＋ 新建系列赛录入</button>
@@ -322,8 +355,8 @@ export default function RecordPage({ heroesById }) {
                           );
                         })()
                       )}
-                      <button className="btn btn-ghost btn-sm" onClick={() => setReplay(s)}>回放</button>
-                      <button className="btn btn-ghost btn-sm" onClick={() => setEditing(s)}>编辑</button>
+                      <button className="btn btn-ghost btn-sm" onClick={() => { replayTokenRef.current += 1; setReplay(s); }}>回放</button>
+                      <button className="btn btn-ghost btn-sm" onClick={() => openEdit(s)}>编辑</button>
                       <button
                         className="btn btn-ghost btn-sm danger"
                         onClick={async () => {
@@ -342,14 +375,26 @@ export default function RecordPage({ heroesById }) {
           )}
         </div>
       )}
+      </div>
 
       {replay && (
         <ReplayModal
           series={replay}
           heroesById={heroesById}
-          onClose={() => setReplay(null)}
+          onClose={() => {
+            // 守卫优先（R1 回归修复）：先确认自己仍是当前实例，再失效并关闭——
+            // 旧实例的迟到成功回调在此直接返回，不得递增当前 token 或关掉
+            // 用户后来打开的新回放；递增 token 使本实例后续迟到回调（含失败 alert）失效
+            if (replayTokenRef.current !== replayToken) return;
+            replayTokenRef.current += 1;
+            setReplay(null);
+          }}
+          isCurrent={() => replayTokenRef.current === replayToken}
           onChanged={reload}
           onEdit={(g) => {
+            // 转入编辑同样使回放实例失效；改判在途时编辑入口已被 fixing 门禁
+            // （R1：防止编辑器持有改判前的旧 game，保存时把旧胜者写回）
+            replayTokenRef.current += 1;
             editDispatch({ type: '@@RESET', recording: createEditRecording(replay, g) });
             setEditGame({ series: replay, game: g });
             setReplay(null);
@@ -360,7 +405,12 @@ export default function RecordPage({ heroesById }) {
         <SeriesEditModal
           meta={meta}
           series={editing}
-          onDone={() => { setEditing(null); reload(); }}
+          onDone={() => {
+            // 实例归属校验：过期成功回调（保存期间关闭并重开另一场/同一场）只做安全刷新，
+            // 不得关掉用户后来打开的新弹窗（C01）
+            if (editingTokenRef.current === editingToken) setEditing(null);
+            reload();
+          }}
         />
       )}
     </div>
@@ -369,7 +419,10 @@ export default function RecordPage({ heroesById }) {
 
 /* ================= 系列赛元数据编辑（不可改战队与选手：换人走回放「编辑BP→更换选手」） ================= */
 function SeriesEditModal({ meta, series, onDone }) {
-  useEscape(onDone);
+  const [saving, setSaving] = useState(false);
+  // 保存请求在途时冻结：表单输入、保存/关闭/取消、Esc、遮罩点击（C01——防"请求发出后
+  // 继续输入，成功关闭时后输入的内容丢失"与关闭重开双实例）
+  useEscape(onDone, !saving);
   const [eventId, setEventId] = useState(series.eventId);
   const [stage, setStage] = useState(series.stage);
   const [date, setDate] = useState(series.date);
@@ -384,19 +437,23 @@ function SeriesEditModal({ meta, series, onDone }) {
 
   if (!meta) return null;
   const save = async () => {
+    if (saving) return; // 防重入（双击）
     if (!date) return setErr('请填写比赛日期');
+    setSaving(true); setErr('');
     try {
       await api.updateSeries(series.id, { eventId: Number(eventId), stage: effStage, date, note });
       onDone();
-    } catch (e) { setErr(e.message); }
+    } catch (e) { setErr(e.message); } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="modal-mask" onClick={onDone}>
+    <div className="modal-mask" onClick={() => { if (!saving) onDone(); }}>
       <div className="modal modal-replay" onClick={(e) => e.stopPropagation()}>
         <div className="replay-head">
           <h3>编辑系列赛信息</h3>
-          <button className="btn btn-ghost btn-sm" onClick={onDone}>关闭</button>
+          <button className="btn btn-ghost btn-sm" disabled={saving} onClick={onDone}>关闭</button>
         </div>
         <div className="edit-teams-line">
           <span className="t t-blue">{series.team1.name}</span>
@@ -406,24 +463,24 @@ function SeriesEditModal({ meta, series, onDone }) {
         </div>
         <div className="setup-row">
           <span className="setup-label">赛事</span>
-          <select value={eventId} onChange={(e) => setEventId(e.target.value)}>
+          <select value={eventId} disabled={saving} onChange={(e) => setEventId(e.target.value)}>
             {meta.events.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
           </select>
           <span className="setup-label">赛段</span>
-          <select value={effStage} onChange={(e) => setStage(e.target.value)}>
+          <select value={effStage} disabled={saving} onChange={(e) => setStage(e.target.value)}>
             {stageOptions.map((s) => <option key={s}>{s}</option>)}
           </select>
           <span className="setup-label">日期</span>
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <input type="date" value={date} disabled={saving} onChange={(e) => setDate(e.target.value)} />
         </div>
         <div className="setup-row">
           <span className="setup-label">备注</span>
-          <input style={{ flex: 1 }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="可选" />
+          <input style={{ flex: 1 }} value={note} disabled={saving} maxLength={120} onChange={(e) => setNote(e.target.value)} placeholder="可选" />
         </div>
         {err && <div className="error-banner">{err}</div>}
         <div className="overlay-actions">
-          <button className="btn btn-gold" onClick={save}>保存</button>
-          <button className="btn btn-ghost" onClick={onDone}>取消</button>
+          <button className="btn btn-gold" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>
+          <button className="btn btn-ghost" disabled={saving} onClick={onDone}>取消</button>
         </div>
         <div className="empty-hint">
           BP 内容如需修改：在列表点「回放」打开对应局，点该局「编辑BP」即可修改 BP、更换选手或改判胜者；
@@ -1367,15 +1424,32 @@ function RecordEditSession({ rec, dispatch, heroesById, series, game, onExit }) 
 }
 
 /* ================= 回放 ================= */
-function ReplayModal({ series, heroesById, onClose, onChanged, onEdit }) {
-  useEscape(onClose);
+function ReplayModal({ series, heroesById, onClose, onChanged, onEdit, isCurrent }) {
+  // 改判在途互斥（C02）：期间禁 Esc/改判按钮，防重复提交；失败 alert 按实例归属
+  const [fixing, setFixing] = useState(false);
+  useEscape(onClose, !fixing);
+  // 卸载即失效（含用户关闭、转入编辑、离开页面）：迟到的失败请求不再弹全局 alert（R1 3.3）
+  const aliveRef = useRef(true);
+  useEffect(() => () => { aliveRef.current = false; }, []);
   const fixWinner = async (game, next) => {
+    if (fixing) return;
     if (!window.confirm(`确认把第 ${game.gameNo} 局改判为${next === 'blue' ? '蓝方' : '红方'}获胜？`)) return;
+    setFixing(true);
+    fixingGames.add(game.id); // 跨弹窗实例与页面卸载的在途标记：期间任何路径不得编辑该局
+    let applied = false;
     try {
       await api.updateGameWinner(game.id, next);
+      applied = true;
       await onChanged?.();
       onClose();
-    } catch (e) { alert(e.message); }
+    } catch (e) {
+      // 旧实例的失败不弹全局 alert 打扰当前查看的新回放；已卸载（离页/关闭）同样抑制
+      if (aliveRef.current && (isCurrent ? isCurrent() : true)) alert(e.message);
+    } finally {
+      fixingGames.delete(game.id);
+      if (applied) notifyFixApplied(); // 数据已变：挂载中的列表刷新、过期回放关闭
+      setFixing(false);
+    }
   };
 
   // 换人计算：每局阵容与"上一局"实际阵容逐位对比（第 1 局对比系列赛首发）。
@@ -1402,11 +1476,11 @@ function ReplayModal({ series, heroesById, onClose, onChanged, onEdit }) {
   }, [series]);
 
   return (
-    <div className="modal-mask" onClick={onClose}>
+    <div className="modal-mask" onClick={() => { if (!fixing) onClose(); }}>
       <div className="modal modal-replay" onClick={(e) => e.stopPropagation()}>
         <div className="replay-head">
           <h3>{series.date} · {series.event} · {series.stage}</h3>
-          <button className="btn btn-ghost btn-sm" onClick={onClose}>关闭</button>
+          <button className="btn btn-ghost btn-sm" disabled={fixing} onClick={onClose}>关闭</button>
         </div>
         {series.note && (
           <div className="replay-note" title={series.note}>📝 备注：{series.note}</div>
@@ -1420,8 +1494,8 @@ function ReplayModal({ series, heroesById, onClose, onChanged, onEdit }) {
             nodes.push(
               <ReplayGame
                 key={game.id || i} gameNo={game.gameNo} game={game} series={series} heroesById={heroesById}
-                onFix={game.id ? (next) => fixWinner(game, next) : undefined}
-                onEdit={game.id ? onEdit : undefined}
+                onFix={game.id && !fixing ? (next) => fixWinner(game, next) : undefined}
+                onEdit={game.id && !fixing && !fixingGames.has(game.id) ? onEdit : undefined}
               />
             );
             return nodes;

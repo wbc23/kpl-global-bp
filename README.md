@@ -41,7 +41,7 @@ npm run status     # 数据与服务现状一览（两库计数、9100/9101 是�
 ```bash
 npm run build:test              # 构建前端到 dist-test
 npm run start:test              # 启动测试环境 http://localhost:9101
-npm run start:test -- --reset   # 启动前清空测试数据库（重新预置战队/选手/赛事）
+npm run start:test -- --reset   # 启动前清空测试数据库（重新预置战队/选手；赛事需自行创建，不预置）
 ```
 
 或双击根目录 `启动测试环境.bat`。把当前生产数据复制到测试库：`npm run copy:test`
@@ -59,12 +59,12 @@ npm run start:test -- --reset   # 启动前清空测试数据库（重新预置�
 
 ## 数据存储
 
-- 数据库：`data/kpl.db`（Node 内置 `node:sqlite`，零原生依赖），可直接复制备份
+- 数据库：`data/kpl.db`（Node 内置 `node:sqlite`，零原生依赖）。备份：**停服后复制文件**可得稳定副本；服务运行中请用在线备份（`copy:test` 同款机制），事务进行时直接复制可能混入不同时刻的内容
 - **比赛数据随仓库分发**：clone 后依次 `npm install && npm run build && npm start` 即自带全部已录入的系列赛与 BP 数据（注意 dist 构建产物不入库，**首次运行必须先 build**；测试库 `kpl-test.db` 与 `data/backups/` 快照亦不入库）
 - 对应表为空时自动预置 18 支 KPL 战队（2026 赛代名单，见 server/db.mjs PRESET_TEAMS，
   可在「基础数据」页改/删）与 10 个选手昵称作录入提示，不代表任何当前阵容
 - 录入系列赛时，阵容中出现的新选手名会自动进入选手库
-- 「基础数据」页管理战队/选手/赛事；备份直接复制 `data/kpl.db` 文件即可（服务启动时也会自动快照到 `data/backups/`，保留 14 份）
+- 「基础数据」页管理战队/选手/赛事；恢复备份时先保留原库、在副本上核验（完整性/关键数据）后再替换。服务启动时会自动快照到 `data/backups/`（保留 14 份；快照失败会在控制台告警但不阻断启动——启动成功不代表快照必然成功）
 
 ### 数据模型
 
@@ -79,7 +79,7 @@ series(id, event_id, stage, date, bo, team1_id, team2_id,
        roster1, roster2, note)  一场系列赛；roster 为 5 人 JSON（按位置 0-4）
 games(id, series_id, game_no, blind, blue_team_is_1,
       winner_side, roster1, roster2, draft)   一局；draft 为完整 Ban/Pick 顺序 JSON；
-                                    roster1/2 为本局出场阵容（逐局换人时才有值，null=沿用系列赛阵容）
+                                    roster1/2 为本局阵容：显式数组=本局生效阵容（逐局换人或单局编辑显式记录时），null=回退系列赛阵容
 schedule(id, event_id, stage, date, time, team1_id, team2_id,
          status, series_id, auto)   赛程；录入完成后 status=recorded 并关联系列赛；
                                     auto=1 为录入联动自动生成的镜像行（删系列赛时随之删除）

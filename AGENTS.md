@@ -1,6 +1,6 @@
 # KPL BP 数据平台 — 交接文档
 
-项目在 `D:\AI\BP_GLM5.3`（React18+Vite5 前端 / Express+node:sqlite 后端）。**Node 版本要求：22.x ≥ 22.16，或 ≥ 23.8**（`copy:test` 依赖的 `backup()` 在线备份 22.16/23.8 起提供，23.0–23.7 缺该 API 不受支持；本机为 v26）。用户日常双击根目录 `启动.bat` 访问 http://localhost:9100 ；重启电脑后双击 `启动全部环境.bat`（生产 9100 + 测试 9101 一起起，两窗口独立关闭互不影响）。
+项目在 `D:\AI\BP_GLM5.3`（React18+Vite5 前端 / Express+node:sqlite 后端）。**Node 版本要求：22.x ≥ 22.16，或 ≥ 23.8**（`copy:test` 依赖的 `backup()` 在线备份 22.16/23.8 起提供，23.0–23.7 缺该 API 不受支持）。用户日常双击根目录 `启动.bat` 访问 http://localhost:9100 ；重启电脑后双击 `启动全部环境.bat`（生产 9100 + 测试 9101 一起起，两窗口独立关闭互不影响）。
 
 - **历史沿革/决策考据**：见 CHANGELOG.md（按日期，只记录变更过程）
 - **数据/服务现状**（战队数、已录场次、9100/9101 是否在跑）：跑 `npm run status`，不要在文档里维护快照
@@ -18,7 +18,7 @@
 
 - `npm run dev` = 数据服务(9100) + Vite(5173)；`npm run build` 后 `npm start` 单进程直出 dist
 - **前端改动流程：`npm run build:test` → 9101 验收 → 用户确认 → `npm run build` 生产**（服务托管 dist 产物，生产构建是最后一步）；改 server/ 需重启对应服务
-- 端口固定 9100/9101；本机 5173/5174 曾被 Hyper-V 保留段拦截（EACCES）——这是历史环境记录，再遇拦截时改 vite.config.js 的 server.port 即可，不要把测试端口复用给 Vite
+- 端口固定 9100/9101。**9100-9101 已注册 Windows 管理员级持久端口排除**（2026-10-26，`netsh int ipv4 add excludedportrange protocol=tcp startport=9100 numberofports=2 store=persistent`），Hyper-V/WinNAT 动态保留段不会再抢占；若将来排除丢失再遇 `listen EACCES`，管理员权限执行：`net stop winnat` → 上述 netsh 命令 → `net start winnat`（重启 winnat 会短暂影响 WSL/Docker 网络）。本机 5173/5174 曾被保留段拦截（历史记录），再遇拦截时改 vite.config.js 的 server.port 即可，不要把测试端口复用给 Vite
 - **测试环境**：9101 / `data/kpl-test.db` / dist-test，与生产完全隔离，页面红「测试环境」徽标。`npm run build:test` + `npm run start:test`（`--reset` 清空测试库）或 `启动测试环境.bat`；server 支持 PORT/DB_PATH/DIST_DIR 环境变量，快照按库名前缀隔离（kpl-test-*）。**工作流：改动 → build:test → 9101 验证 → 用户确认 → 同步生产（前端 `npm run build`；改 server 需重启生产服务）**
 - 生产→测试数据复制：`npm run copy:test`（sqlite 在线备份；需先关测试服务，生产可运行中）
 - 数据库 `data/kpl.db`；服务启动自动快照到 `data/backups/`（保留 14 份）
@@ -39,7 +39,7 @@
 - **巅峰对决 = 仅 BO7 第 7 局自动盲选**（无手动开关）：解除锁定、蓝红各 1 交替选人、双方可同英雄、不遮对方阵容；DeciderBanner 鎏金氛围（.decider-* 样式）
 - 空禁记 `hero: null`（validate/分析/回放均兼容）；BP 提示条"x方x楼 选择/禁用英雄"，Ban 手无楼层
 - **补录保存 = 尾部追加**：继续录入会话建立时记录 `meta.baseGames`（当时库内局数），保存只传新录的局 + `fromGameNo`，服务端（PUT /api/series/:id/games）只替换该局号之后的对局——期间经回放修正的旧局不被草稿旧副本覆盖；库内局数与基准不符 → 409 冲突提示。不带 fromGameNo = 整体替换（旧客户端兼容）。**已知限制（B02，用户决定暂缓）**：冲突检查只比局数——旧局英雄/阵容/胜者变化而局数不变时不触发冲突，服务端也不做整队锁定等业务校验；不要把"旧局不被覆盖"理解为"追加后整场已重新校验"，如需改变以用户新指示为准
-- **编辑 BP 保存 = 全系列赛重放校验**（src/record/checks.js）：`editSaveConflicts` 把被编辑局放整场系列赛（含本局之后的局）语境下用 validateAct 逐步重放，锁定冲突/流程非法/重复英雄拦截；**锁定语境只计常规局——盲选局的 pick 不产生锁定**（否则编辑打满 BO7 的前几局会被盲选复用的招牌英雄误拦）；`SET_BLUE` 换向前 `blueFlipConflicts` 按新蓝红映射重校验整队锁定（reducer 兜底拒绝 + 页面 alert 列冲突英雄）。checks.js 不依赖 heroes.json，node 可直接导入做回归测试
+- **编辑 BP 保存 = 在全系列赛锁定语境中重放被编辑局**（src/record/checks.js）：`editSaveConflicts` 把被编辑局放整场系列赛（含本局之后的局）语境下用 validateAct 逐步重放，锁定冲突/流程非法/重复英雄拦截；**锁定语境只计常规局——盲选局的 pick 不产生锁定**（否则编辑打满 BO7 的前几局会被盲选复用的招牌英雄误拦）；`SET_BLUE` 换向前 `blueFlipConflicts` 按新蓝红映射重校验整队锁定（reducer 兜底拒绝 + 页面 alert 列冲突英雄）。checks.js 不依赖 heroes.json，node 可直接导入做回归测试
 - 逐局换人：games.roster1/2 存本局阵容，**null = 与系列赛阵容一致**（写入与全部读取统一：回放换人条/回放展示/分析 flattenGames/锁定换算 perspectiveGames 一律回退系列赛阵容，不得回退"上一局"或"当前局"，见 checks.js 的 effRoster）；换人走 SET_GAME_ROSTER（与锁定冲突则拒绝）；补录/连续录入的下一局默认沿用**末局实际阵容**（与 FINISH_GAME 的换人延续一致）
 - 已录数据修正入口：回放「编辑BP」（单局，PUT /api/games/:id/draft，可带改判）、「改判」、列表「继续录入」（该系列已有草稿则恢复草稿）、done 阶段 UNDO_LAST_GAME 退回重标胜者
 - 赛程联动：保存系列赛自动同步 schedule（带入 scheduleId 优先；否则匹配同赛事+同日+同对阵 planned 行；均无补 auto=1 镜像行）；series PUT/DELETE 联动同步/清理 auto 行，手动排期不受影响
@@ -49,12 +49,12 @@
 - **当前赛事**：= 最近有系列赛录入的赛事（按系列赛日期，同日取后录入的；全部无录入时取最新创建），由 /api/meta 的 currentEventId 返回。各页默认以它为准：录入列表的赛事筛选（可选全部，选项带场次计数）、新建录入表单默认赛事（优先于上次偏好）、大名单页默认赛事、分析页打开时的默认筛选（用户手选后不再干预）
 - **录入前置条件**：新建录入表单要求本赛事**全部参赛战队（未设置时=全部战队）都登记了大名单**才可开始录入（RecordForm 实时校验，缺登时禁用按钮+横幅列缺登战队；继续录入/已录系列赛不受影响）
 - 战队/赛事删除受引用约束：有关联系列赛 → 409；尚有赛程（schedule）或大名单（team_rosters）引用也 → 409 提示先清理（两表对 teams/events 有外键无 ON DELETE，不预检会裸 500）
-- 英雄数据 src/data/heroes.json（133 名，官方 API 生成，**勿手改**，会被 refresh 覆盖）：更新步骤（curl 下载 herolist.raw.json → npm run refresh-heroes → **先 build:test 验收**，生产 build 待用户确认后单独执行）以 README「英雄数据」节为准。头像 gtimg CDN 失败回退职业色块；主分路人工修正表在 scripts/refresh-heroes.mjs 的 **LANE_PRIMARY**（当前：哪吒/夏侯惇/杨戬/元流之子·坦克/梦奇/猪八戒→打野，蚩奼/卢雅那→发育路，张良/赵怀真/墨子→游走，王维→中路），排到 lanes 最前作选人默认推荐位
+- 英雄数据 src/data/heroes.json（官方 API 生成，**勿手改**，会被 refresh 覆盖）：更新步骤（curl 下载 herolist.raw.json → npm run refresh-heroes → **先 build:test 验收**，生产 build 待用户确认后单独执行）以 README「英雄数据」节为准。头像 gtimg CDN 失败回退职业色块；主分路人工修正表在 scripts/refresh-heroes.mjs 的 **LANE_PRIMARY**（当前：哪吒/夏侯惇/杨戬/元流之子·坦克/梦奇/猪八戒→打野，蚩奼/卢雅那→发育路，张良/赵怀真/墨子→游走，王维→中路），排到 lanes 最前作选人默认推荐位
 - **英雄搜索 heroMatch**（src/data/heroSearch.js，英雄池与分析页共用）：**只按英雄名**（称号不参与，py 仅名称拼音），子串匹配英雄名与 py 各词（全拼+首字母+别名，如 guanyu/gy/lvbu/lubu）；曾评估"≥3 字符子序列匹配"方案，用户决定**不做**——勿自行加回
 - 选人交互：点英雄按分路自动预填同位置选手（无可用推荐才弹手动窗）；点已选英雄 SWAP_PLAYERS 互换/移动；英雄池对系列赛已用英雄**仅在轮到用过的一方选择时**灰显+禁选（tooltip 标使用者与局数；对手回合不灰显）
 - 「快速完成本局」QUICK_COMPLETE：随机补全剩余 Ban/Pick，校验与 ACT 完全一致（流程/本局唯一/整队锁定/选手位不重复；测试辅助，胜者仍手动标记）
 - 录入表单记忆上次配置（localStorage `kpl-bp-record-prefs`：赛事/赛段/日期/赛制）；「上一场首发」取该队最近一场已录系列的末局阵容；录入可直接填备注（meta.note，编辑弹窗可改、续录不改）；PoolPanel 搜索方向键首尾环绕；HistoryPanel 按当局真实蓝红方展示（红方 row-reverse）
-- 录入草稿多槽位（localStorage `kpl-bp-record-drafts`，key=meta.sessionId，旧单键自动迁移）：支持同时进行多场录入；「暂存并返回」留草稿退出；「保存已录 X 局」部分保存（仅已完成局入库，SAVED 结束会话，列表「继续录入」补录）；gamesPayload/saveSeriesToDb 是模块级函数（勿移回组件内）。**保存会话保护**：①SAVED 携带发起保存的 sessionId（reducer 忽略空状态与错配会话的迟到 SAVED）；②保存成功即直接清该会话草稿（不依赖页面挂载），并派发 kpl-series-saved 通知列表页重拉系列赛；③保存期间内容区（**含换人弹窗，同一 DOM 子树**）启用 **inert**（键盘/指针全阻断，effect 带清理防阶段切换复用节点残留）+ 遮罩（.save-mask，仅视觉）；④模块级 savingSessions 锁：**加/解锁必须走 lockSession/unlockSession**（同时派发 kpl-drafts-changed 让挂载页即时重渲染），两个保存入口开头实时查锁防重入，恢复/放弃入口回调实时查锁（渲染时 disabled 可能滞后）——保存在途禁止恢复同一草稿（旧请求成功 clearDraft 会清掉恢复后新录的进度）；⑤大名单编辑器/参赛队弹窗的完成回调带归属校验（编辑实例引用比对 / eventIdRef + 弹窗实例 token——同赛事关旧开新时旧回调不关新弹窗；弹窗保存在途禁 Esc/关闭/取消），过期回调只走 reload 安全路径。重构保存或名单流程时勿撤回这些防护
+- 录入草稿多槽位（localStorage `kpl-bp-record-drafts`，key=meta.sessionId，旧单键自动迁移）：支持同时进行多场录入；「暂存并返回」留草稿退出；「保存已录 X 局」部分保存（仅已完成局入库，SAVED 结束会话，列表「继续录入」补录）；gamesPayload/saveSeriesToDb 是模块级函数（勿移回组件内）。**保存会话保护**：①SAVED 携带发起保存的 sessionId（reducer 忽略空状态与错配会话的迟到 SAVED）；②保存成功即直接清该会话草稿（不依赖页面挂载），并派发 kpl-series-saved 通知列表页重拉系列赛；③保存期间内容区（**含换人弹窗，同一 DOM 子树**）启用 **inert**（键盘/指针全阻断，effect 带清理防阶段切换复用节点残留）+ 遮罩（.save-mask，仅视觉）；④模块级 savingSessions 锁：**加/解锁必须走 lockSession/unlockSession**（同时派发 kpl-drafts-changed 让挂载页即时重渲染），两个保存入口开头实时查锁防重入，恢复/放弃入口回调实时查锁（渲染时 disabled 可能滞后）——保存在途禁止恢复同一草稿（旧请求成功 clearDraft 会清掉恢复后新录的进度）；⑤大名单编辑器/参赛队弹窗的完成回调带归属校验（编辑实例引用比对 / eventIdRef + 弹窗实例 token——同赛事关旧开新时旧回调不关新弹窗；弹窗保存在途禁 Esc/关闭/取消），过期回调只走 reload 安全路径；⑥系列赛元数据编辑弹窗与回放改判同款实例 token + 在途保护：保存/改判期间冻结表单、编辑入口、关闭、遮罩与 Esc；**回放打开期间列表背景 inert**（阻断 Tab 绕到背景按钮另开回放/编辑）；**改判在途用模块级 fixingGames（game id 集合，跨弹窗实例与页面卸载存活）禁止该局进入 BP 编辑**（防编辑器持有改判前的旧胜者、保存时写回旧值），改判成功派发 kpl-fix-applied（列表重拉、过期回放关闭）；父级关闭回调**守卫优先**（先比对 token 再失效关闭——防旧成功回调关掉新回放）；回放组件卸载即失效（迟到失败不弹 alert）。重构保存或名单流程时勿撤回这些防护
 
 **分析口径**（聚合全在 src/analysis/compute.js，页面 AnalysisPage.jsx，细节以代码注释为准）：
 

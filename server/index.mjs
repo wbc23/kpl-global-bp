@@ -154,40 +154,8 @@ app.get('/api/series', wrap((req, res) => {
   res.json({ series: loadAllData().series });
 }));
 
-/** 真实日历日期校验：YYYY-MM-DD 且年月日真实存在（2026-02-31 / 空串 / 其他格式都拒绝） */
-function okDate(d) {
-  if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
-  const [y, m, day] = d.split('-').map(Number);
-  const dt = new Date(y, m - 1, day);
-  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === day;
-}
-
-/** 阵容规范化：非数组原样返回（由调用方决定语义）；数组逐项 String+trim。
- *  判空/判重一律基于规范化结果（'a' 与 'a ' 不再被视为两个身份，外B6） */
-const normRoster = (r) => (Array.isArray(r) ? r.map((x) => String(x ?? '').trim()) : r);
-
-function validateSeriesPayload(p) {
-  const need = ['eventId', 'stage', 'date', 'bo', 'team1Id', 'team2Id', 'roster1', 'roster2', 'games'];
-  for (const k of need) if (p[k] === undefined || p[k] === null) return `缺少字段 ${k}`;
-  if (p.team1Id === p.team2Id) return '两队不能相同';
-  if (!okDate(p.date)) return '日期需为真实存在的 YYYY-MM-DD';
-  if (![1, 3, 5, 7].includes(p.bo)) return 'BO 只能为 1/3/5/7';
-  // 阵容需 5 名且互不重复（同队重名会让选手归属与整队锁定全部错位，与换人/单局修正端点同口径）
-  const rosterErr = (r, label) => (!Array.isArray(r) || r.length !== 5)
-    ? `${label}阵容需为 5 名选手`
-    : (new Set(r.map((x) => String(x ?? '').trim())).size !== 5 ? `${label}阵容存在重复选手` : null);
-  const e1 = rosterErr(p.roster1, '队伍1');
-  if (e1) return e1;
-  const e2 = rosterErr(p.roster2, '队伍2');
-  if (e2) return e2;
-  if (!Array.isArray(p.games) || p.games.length === 0) return '至少需要 1 局比赛';
-  for (const g of p.games) {
-    if (!['blue', 'red'].includes(g.winner)) return '胜方字段不合法';
-    if (![1, 2, true, false].includes(g.blue1)) return '本局蓝方字段不合法';
-    if (!Array.isArray(g.draft)) return 'draft 数据不合法';
-  }
-  return null;
-}
+/** 真实日历日期/阵容校验与规范化：纯函数模块（node 回归测试可直测），契约说明见该文件头 */
+import { okDate, normRoster, validSeriesRoster, validGameRoster, validateSeriesPayload } from './validate.mjs';
 
 // 归一化本局蓝方字段：布尔或 1/2 → 1|2（表示执蓝的队伍编号）
 function blue1Norm(v) {
@@ -216,7 +184,7 @@ app.post('/api/series', wrap((req, res) => {
       INSERT INTO series(event_id, stage, date, bo, team1_id, team2_id, roster1, roster2, note)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(p.eventId, p.stage || '常规赛', p.date, p.bo, p.team1Id, p.team2Id,
-      JSON.stringify(p.roster1), JSON.stringify(p.roster2), p.note || '');
+      JSON.stringify(normRoster(p.roster1)), JSON.stringify(normRoster(p.roster2)), p.note || '');
     const seriesId = Number(r.lastInsertRowid);
     const insGame = db.prepare(`
       INSERT INTO games(series_id, game_no, blind, blue_team_is_1, winner_side, roster1, roster2, draft)
@@ -224,7 +192,9 @@ app.post('/api/series', wrap((req, res) => {
     `);
     p.games.forEach((g, i) => {
       insGame.run(seriesId, g.gameNo ?? i + 1, g.blind ? 1 : 0, blue1Norm(g.blue1), g.winner,
-        g.roster1 ? JSON.stringify(g.roster1) : null, g.roster2 ? JSON.stringify(g.roster2) : null,
+        // 省略/null → SQL NULL（回退系列赛阵容）；显式数组已过 validGameRoster，按规范化值落库
+        g.roster1 == null ? null : JSON.stringify(normRoster(g.roster1)),
+        g.roster2 == null ? null : JSON.stringify(normRoster(g.roster2)),
         JSON.stringify(g.draft));
     });
     // 赛程联动：赛程页「录入」带入的 scheduleId 优先；否则自动匹配
@@ -269,6 +239,11 @@ app.put('/api/series/:id/games', wrap((req, res) => {
     if (!['blue', 'red'].includes(g.winner)) return res.status(400).json({ error: '胜方字段不合法' });
     if (![1, 2, true, false].includes(g.blue1)) return res.status(400).json({ error: '本局蓝方字段不合法' });
     if (!Array.isArray(g.draft)) return res.status(400).json({ error: 'draft 数据不合法' });
+    // 逐局阵容与新建同口径：省略/null=回退系列赛阵容；显式数组必须合法 5 人（C03）
+    for (const [r, label] of [[g.roster1, '队伍1'], [g.roster2, '队伍2']]) {
+      if (r == null) continue;
+      if (!validGameRoster(r)) return res.status(400).json({ error: `第 ${g.gameNo ?? '?'} 局${label}阵容需为 5 名非空且不重复的选手` });
+    }
   }
   const s = db.prepare('SELECT id FROM series WHERE id = ?').get(Number(req.params.id));
   if (!s) return res.status(404).json({ error: '系列赛不存在' });
@@ -300,7 +275,8 @@ app.put('/api/series/:id/games', wrap((req, res) => {
     `);
     p.games.forEach((g, i) => {
       insGame.run(Number(req.params.id), from + i, g.blind ? 1 : 0, blue1Norm(g.blue1), g.winner,
-        g.roster1 ? JSON.stringify(g.roster1) : null, g.roster2 ? JSON.stringify(g.roster2) : null,
+        g.roster1 == null ? null : JSON.stringify(normRoster(g.roster1)),
+        g.roster2 == null ? null : JSON.stringify(normRoster(g.roster2)),
         JSON.stringify(g.draft));
     });
     db.exec('COMMIT');
@@ -335,8 +311,7 @@ app.put('/api/series/:id', wrap((req, res) => {
   // 显式提供的字段先校验再合并：日期必须真实（外B2）；阵容显式提供但非法 → 400
   // 而不是静默沿用旧值（外B7；省略字段才表示"保持不变"）；提供的阵容按规范化值落库（外B6）
   if (p.date !== undefined && !okDate(p.date)) return res.status(400).json({ error: '日期需为真实存在的 YYYY-MM-DD' });
-  const okProvidedRoster = (r) => r === undefined
-    || (Array.isArray(r) && r.length === 5 && normRoster(r).every(Boolean) && new Set(normRoster(r)).size === 5);
+  const okProvidedRoster = (r) => r === undefined || validSeriesRoster(r);
   if (!okProvidedRoster(p.roster1)) return res.status(400).json({ error: '队伍1阵容需为 5 名非空且不重复的选手' });
   if (!okProvidedRoster(p.roster2)) return res.status(400).json({ error: '队伍2阵容需为 5 名非空且不重复的选手' });
   const next = {
@@ -386,8 +361,7 @@ app.put('/api/games/:id/draft', wrap((req, res) => {
   }
   if (winner !== undefined && !['blue', 'red'].includes(winner)) return res.status(400).json({ error: '胜方不合法' });
   // 阵容校验/落库统一按规范化值（String+trim 后判空判重，外B6）：undefined=不变、null=沿用系列赛阵容
-  const okRoster = (r) => r === undefined || r === null
-    || (Array.isArray(r) && r.length === 5 && normRoster(r).every(Boolean) && new Set(normRoster(r)).size === 5);
+  const okRoster = (r) => r === undefined || r === null || validSeriesRoster(r);
   if (!okRoster(roster1) || !okRoster(roster2)) return res.status(400).json({ error: '本局阵容需为 5 名不重复选手' });
   const roster1n = roster1 === undefined || roster1 === null ? roster1 : normRoster(roster1);
   const roster2n = roster2 === undefined || roster2 === null ? roster2 : normRoster(roster2);

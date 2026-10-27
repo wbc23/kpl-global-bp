@@ -15,6 +15,7 @@ import {
   sideUsedFromGames, blueFlipConflicts, editSaveConflicts, effRoster, perspectiveGames,
 } from '../src/record/checks.js';
 import { recordingReducer } from '../src/record/recording.js';
+import { okDate, validSeriesRoster, validateSeriesPayload } from '../server/validate.mjs';
 import {
   seriesRoundKeys, groupByRound, allTeamStats, comboStats, roundDefs, customStageDefs, floorShiftRows,
   comboShiftRows, trioShiftRows, heroRivalStats, heroTrendRows,
@@ -208,6 +209,55 @@ function validFlowActions({ bluePickOverride = {} } = {}) {
   ok('[save-race] @@RESET 在空状态上仍可建立新会话', (() => {
     const out = recordingReducer(null, { type: '@@RESET', recording: mk('s9') });
     return out?.meta.sessionId === 's9';
+  })());
+}
+
+/* ================= 服务端载荷校验（C03，server/validate.mjs 纯函数） ================= */
+{
+  ok('[sv-validate] okDate：真实日历校验', okDate('2026-10-26') && okDate('2024-02-29')
+    && !okDate('2026-02-31') && !okDate('') && !okDate('2026-10-26T00:00') && !okDate(20261026));
+  ok('[sv-validate] validSeriesRoster：空名/空格名拒绝、trim 判重', (() => {
+    const ok5 = [' 一诺 ', 'b', 'c', 'd', 'e']; // trim 后合法（首尾空格允许，落库规范化）
+    return validSeriesRoster(ok5)
+      && !validSeriesRoster(['', 'b', 'c', 'd', 'e'])
+      && !validSeriesRoster(['  ', 'b', 'c', 'd', 'e'])
+      && !validSeriesRoster(['a', 'a ', 'b', 'c', 'd'])
+      && !validSeriesRoster(['a', 'b', 'c', 'd'])
+      && !validSeriesRoster('invalid')
+      && !validSeriesRoster([null, 'b', 'c', 'd', 'e']);
+  })());
+  const mkPayload = (over = {}) => ({
+    eventId: 1, stage: '常规赛', date: '2026-10-26', bo: 5, team1Id: 1, team2Id: 2,
+    roster1: ['a', 'b', 'c', 'd', 'e'], roster2: ['f', 'g', 'h', 'i', 'j'],
+    games: [{ gameNo: 1, winner: 'blue', blue1: 1, draft: [] }],
+    ...over,
+  });
+  ok('[sv-validate] 系列赛载荷：空名阵容被拒', validateSeriesPayload(mkPayload({ roster1: ['', 'b', 'c', 'd', 'e'] })) !== null);
+  ok('[sv-validate] 系列赛载荷：逐局显式非法阵容被拒', (() => {
+    const g = mkPayload().games[0];
+    const bad = [
+      { roster1: [] },
+      { roster1: [''] },
+      { roster1: ['x', 'x', 'x', 'x', 'x'] },
+      { roster1: 'invalid' },
+      { roster1: [123, 'b', 'c', 'd', 'e'] },
+    ];
+    // 每个坏 roster 都铺在"其余字段完整合法"的单局上，断言错误确实来自阵容校验
+    //（第一版测试的首分支缺 winner/blue1/draft，恒先报"胜方字段不合法"短路，属假阳性——R4）
+    return bad.every((over) => {
+      const err = validateSeriesPayload(mkPayload({ games: [{ ...g, ...over }] }));
+      return err !== null && err.includes('阵容');
+    });
+  })());
+  ok('[sv-validate] 系列赛阵容：非字符串项被拒（防 absorbPlayers 的 n.trim 500）', (() => {
+    return validateSeriesPayload(mkPayload({ roster1: [123, 'b', 'c', 'd', 'e'] })) !== null
+      && !validSeriesRoster([123, 'b', 'c', 'd', 'e'])
+      && validSeriesRoster([' a ', 'b', 'c', 'd', 'e']); // 合法 trim 名仍通过
+  })());
+  ok('[sv-validate] 系列赛载荷：逐局省略/null 合法（回退语义）、合法载荷通过', (() => {
+    const g = mkPayload().games[0];
+    return validateSeriesPayload(mkPayload({ games: [{ ...g, roster1: undefined, roster2: null }] })) === null
+      && validateSeriesPayload(mkPayload()) === null;
   })());
 }
 
