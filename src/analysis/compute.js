@@ -84,7 +84,8 @@ export function heroStats(games) {
   const get = (id) => {
     if (!map.has(id)) map.set(id, {
       heroId: id, picks: 0, pickWins: 0, bans: 0,
-      bluePicks: 0, redPicks: 0, floors: [0, 0, 0, 0, 0], banFirst: 0,
+      bluePicks: 0, redPicks: 0, bluePickWins: 0, redPickWins: 0,
+      floors: [0, 0, 0, 0, 0], banFirst: 0,
     });
     return map.get(id);
   };
@@ -97,7 +98,13 @@ export function heroStats(games) {
         const st = get(p.hero);
         st.picks += 1;
         if (won) st.pickWins += 1;
-        if (side === 'blue') st.bluePicks += 1; else st.redPicks += 1;
+        if (side === 'blue') {
+          st.bluePicks += 1;
+          if (won) st.bluePickWins += 1;
+        } else {
+          st.redPicks += 1;
+          if (won) st.redPickWins += 1;
+        }
         if (p.floor >= 1 && p.floor <= 5) st.floors[p.floor - 1] += 1;
       }
       for (const b of t.bans) if (b != null) get(b).bans += 1;
@@ -105,6 +112,45 @@ export function heroStats(games) {
     }
   }
   return map;
+}
+
+/**
+ * 英雄近期比赛日志：该英雄被选中的局各一条记录（盲选局双方同选则两条），
+ * 按比赛日期新→旧、同系列赛内局号大→小排列；win = 选用该英雄的一方赢下该局。
+ * teamPicks/oppPicks 为双方本局阵容（{hero, player, floor}，按位置 1-5 排序），
+ * teamBans/oppBans 为双方本局 Ban 列表（空禁为 null 原样保留；盲选局为空数组），
+ * 供行内展开查看敌我英雄与 Ban。
+ * 供英雄分析页点击英雄头像/名字打开的详情弹窗使用，范围随页面筛选。
+ */
+export function heroGameLog(games, heroId) {
+  // 该方阵容：按位置下标排序（picks 本身是选人手序）；带选手名与楼层供展开区展示
+  const lineupOf = (t) => t.picks
+    .map((p, i) => ({ hero: p.hero, player: p.player, floor: p.floor, pos: p.playerIdx ?? i }))
+    .sort((a, b) => a.pos - b.pos);
+  const rows = [];
+  for (const g of games) {
+    for (const side of ['blue', 'red']) {
+      const t = g[side];
+      const pick = t.picks.find((p) => p.hero === heroId);
+      if (!pick) continue;
+      const opp = g[side === 'blue' ? 'red' : 'blue'];
+      rows.push({
+        key: `${g.key}-${side}`,
+        date: g.date, eventId: g.eventId, event: g.event, stage: g.stage,
+        seriesId: g.seriesId, gameNo: g.gameNo, blind: g.blind, bo: g.bo,
+        side, teamId: t.teamId, teamName: t.teamName, teamShort: t.short,
+        oppId: opp.teamId, oppName: opp.teamName, oppShort: opp.short,
+        player: pick.player, floor: pick.floor,
+        teamPicks: lineupOf(t), oppPicks: lineupOf(opp),
+        teamBans: t.bans ?? [], oppBans: opp.bans ?? [],
+        win: g.winnerSide === side,
+      });
+    }
+  }
+  rows.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1)
+    : a.seriesId !== b.seriesId ? (a.seriesId < b.seriesId ? 1 : -1)
+    : b.gameNo - a.gameNo));
+  return rows;
 }
 
 /* ================= 战队维度 ================= */

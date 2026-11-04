@@ -525,6 +525,78 @@ html[data-theme='dark'] .lane-roam   { color: #e8c56b; }
 .po-note.rec { color: var(--gold); font-weight: 700; }
 .modal-cancel { width: 100%; }
 
+/* 英雄分析：可点的英雄名单元格（头像+名字整块）与近期比赛弹窗 */
+.hero-name-btn {
+  display: inline-flex; align-items: center;
+  background: none; border: none; padding: 2px 6px; margin: -2px -6px;
+  border-radius: 8px; cursor: pointer; color: inherit; font: inherit; text-align: left;
+}
+.hero-name-btn:hover { background: var(--gold-bg); }
+.hlog-title { display: flex; align-items: center; gap: 10px; }
+.hlog-name { font-size: 19px; }
+.hlog-tag {
+  font-size: 11px; color: var(--text-dim); font-weight: 400;
+  border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px;
+}
+.hlog-tag-lane { color: var(--gold); border-color: var(--gold); }
+.hlog-meta {
+  display: flex; flex-wrap: wrap; row-gap: 6px;
+  margin: 2px 0 12px; padding: 8px 10px;
+  background: var(--card-bg); border: 1px solid var(--line); border-radius: 10px;
+}
+.hlog-mi {
+  display: inline-flex; align-items: baseline; gap: 5px;
+  padding: 2px 14px; border-left: 1px solid var(--line);
+  font-size: 12px; color: var(--text-dim); white-space: nowrap;
+}
+.hlog-mi:first-child { border-left: none; padding-left: 4px; }
+.hlog-mi b { font-size: 15px; color: var(--text); font-family: Consolas, monospace; }
+.hlog-row { cursor: pointer; }
+.hlog-row.on td { background: var(--gold-bg); }
+.hlog-caret-col { width: 26px; text-align: center; }
+.hlog-caret { display: inline-block; color: var(--text-dim); transition: transform 0.15s; }
+.hlog-caret.open { transform: rotate(90deg); color: var(--gold); }
+.hlog-detail td { background: var(--gold-bg); border-bottom: 1px solid var(--line); }
+.hlog-lineups {
+  display: flex; align-items: flex-start; justify-content: center;
+  gap: 26px; padding: 10px 4px; flex-wrap: wrap;
+}
+.hlog-side { display: flex; flex-direction: column; gap: 6px; }
+.hlog-side-label { font-size: 12px; font-weight: 700; }
+.sl-blue { color: var(--blue); }
+.sl-red { color: var(--red); }
+.hlog-vs { color: var(--gold); font-weight: 800; font-size: 13px; align-self: center; }
+.hlog-chips { display: flex; gap: 8px; }
+.hlog-chip { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 50px; }
+.hlog-chip-hero {
+  font-size: 11px; color: var(--text); max-width: 52px; margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.hlog-chip-player {
+  font-size: 10px; color: var(--text-dim); max-width: 52px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.hlog-chip.is-self .avatar { box-shadow: 0 0 0 2px var(--gold); }
+.hlog-chip.is-self .hlog-chip-hero { color: var(--gold); font-weight: 700; }
+.hlog-chip-ban .avatar { filter: grayscale(0.8) brightness(0.95); }
+.hlog-bans { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.hlog-bans-label { font-size: 11px; color: var(--text-dim); font-weight: 700; line-height: 24px; }
+.hlog-empty-ban {
+  width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;
+  border: 1px dashed var(--text-dim); border-radius: 6px;
+  font-size: 11px; color: var(--text-dim);
+}
+.hlog-blind {
+  margin-left: 6px; font-size: 10px; color: var(--gold);
+  border: 1px solid var(--gold); border-radius: 4px; padding: 0 3px;
+}
+.tag-win, .tag-loss {
+  display: inline-block; min-width: 34px; text-align: center;
+  padding: 1px 10px; border-radius: 999px; font-weight: 700; font-size: 12px;
+}
+.tag-win { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+.tag-loss { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+
 /* 回放弹窗 */
 .modal-replay { width: min(960px, 94vw); max-height: 88vh; overflow-y: auto; }
 .replay-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }

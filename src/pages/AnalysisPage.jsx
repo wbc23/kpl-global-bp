@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEscape } from '../app.js';
 import { api } from '../api.js';
 import HeroAvatar from '../components/HeroAvatar.jsx';
 import { heroMatch } from '../data/heroSearch.js';
 import { LANE_BADGES, DEFAULT_STAGES, CUSTOM_STAGE_ORDER } from '../data/constants.js';
 import {
-  flattenGames, filterGames, heroStats, teamStats, comboStats,
+  flattenGames, filterGames, heroStats, heroGameLog, teamStats, comboStats,
   overviewStats, PAIR_DEFS, pct,
   heroCounterScene, heroCounteredByScene, comboCounterScene, heroRivalStats, heroTrendRows,
   TRIO_DEFS, trioComboStats,
@@ -140,14 +141,20 @@ export default function AnalysisPage({ heroesById }) {
 
 /* ================= 通用小组件 ================= */
 
-function HeroName({ heroesById, id, size = 28 }) {
+function HeroName({ heroesById, id, size = 28, onOpen }) {
   const h = heroesById[id];
-  return (
+  const cell = (
     <span className="hero-name-cell">
       <HeroAvatar hero={h} size={size} />
       <span>{h?.name ?? `#${id}`}</span>
     </span>
   );
+  // 传入 onOpen 时整块（头像+名字）可点开该英雄的近期比赛详情弹窗（目前用于英雄分析主表）
+  return onOpen ? (
+    <button type="button" className="hero-name-btn" title="查看近期比赛详情" onClick={() => onOpen(id)}>
+      {cell}
+    </button>
+  ) : cell;
 }
 
 function WrBar({ value }) {
@@ -336,6 +343,8 @@ const RIVAL_MIN = 3;  // 对位克制榜默认显示门槛：与该英雄对战�
 function HeroTab({ games, heroesById }) {
   // 二级页签：数据总览（原有各区块）/ 对位克制（单英雄对位胜负深看）
   const [view, setView] = useState('stats');
+  // 点击英雄头像/名字打开的近期比赛详情弹窗（heroId；行汇总取当前 stats 行）
+  const [logHeroId, setLogHeroId] = useState(null);
   const { sort, setSort, apply } = useSort('total');
   const [heroQuery, setHeroQuery] = useState('');
   const [laneFilter, setLaneFilter] = useState('');
@@ -350,6 +359,8 @@ function HeroTab({ games, heroesById }) {
       banRate: pct(s.bans, games.length * 2),
       bpRate: pct(s.picks + s.bans, games.length * 2),
       winRate: pct(s.pickWins, s.picks),
+      blueWinRate: pct(s.bluePickWins, s.bluePicks),
+      redWinRate: pct(s.redPickWins, s.redPicks),
     }));
     // 楼层分布排序：1 楼次数优先，相同再依次比 2 楼、3 楼……（仍相同按热度）
     if (sort.key === 'floors') {
@@ -419,7 +430,9 @@ function HeroTab({ games, heroesById }) {
                 <Th sort={sort} sortKey="banFirst" setSort={setSort} title="该英雄作为某一方第一条 Ban 的局数（蓝方一ban 或 红方一ban 都计入，一局最多 2 个首Ban）">首Ban</Th>
                 <Th sort={sort} sortKey="winRate" setSort={setSort} title="该英雄被选用且该队获胜的局数 ÷ 被选用总局数">选用胜率</Th>
                 <Th sort={sort} sortKey="bluePicks" setSort={setSort} title="作为蓝方被选用的局数">蓝方选</Th>
+                <Th sort={sort} sortKey="blueWinRate" setSort={setSort} title="该英雄被蓝方选用且蓝方获胜的局数 ÷ 蓝方选用总局数">蓝方胜率</Th>
                 <Th sort={sort} sortKey="redPicks" setSort={setSort} title="作为红方被选用的局数">红方选</Th>
+                <Th sort={sort} sortKey="redWinRate" setSort={setSort} title="该英雄被红方选用且红方获胜的局数 ÷ 红方选用总局数">红方胜率</Th>
                 <Th sort={sort} sortKey="floors" setSort={setSort} title="按 1 楼被选次数排序（次数相同再依次比 2 楼、3 楼……，仍相同按热度）；点击切换升/降序">楼层分布（1-5楼）</Th>
               </tr>
             </thead>
@@ -428,7 +441,7 @@ function HeroTab({ games, heroesById }) {
                 const floorMax = Math.max(1, ...s.floors);
                 return (
                   <tr key={s.heroId}>
-                    <td><HeroName heroesById={heroesById} id={s.heroId} /></td>
+                    <td><HeroName heroesById={heroesById} id={s.heroId} onOpen={setLogHeroId} /></td>
                     <td className="num">{s.picks}</td>
                     <td className="num">{s.pickRate}%</td>
                     <td className="num">{s.bans}</td>
@@ -437,7 +450,9 @@ function HeroTab({ games, heroesById }) {
                     <td className="num">{s.banFirst}</td>
                     <td>{s.picks > 0 ? <WrBar value={s.winRate} /> : <span className="dim">—</span>}</td>
                     <td className="num blue-text">{s.bluePicks}</td>
+                    <td className="num">{s.bluePicks > 0 ? <span className="blue-text">{s.blueWinRate}%</span> : <span className="dim">—</span>}</td>
                     <td className="num red-text">{s.redPicks}</td>
+                    <td className="num">{s.redPicks > 0 ? <span className="red-text">{s.redWinRate}%</span> : <span className="dim">—</span>}</td>
                     <td>
                       <span className="floors">
                         {s.floors.map((f, i) => (
@@ -482,7 +497,177 @@ function HeroTab({ games, heroesById }) {
       ) : (
         <HeroRivalView games={games} heroesById={heroesById} />
       )}
+      {logHeroId != null && (
+        <HeroGameLogModal
+          heroId={logHeroId}
+          row={stats.find((s) => s.heroId === logHeroId)}
+          games={games}
+          heroesById={heroesById}
+          onClose={() => setLogHeroId(null)}
+        />
+      )}
     </>
+  );
+}
+
+/* ---- 英雄近期比赛详情弹窗：头部横幅 + 紧凑指标条 + 逐场记录（点击行展开敌我阵容） ---- */
+const HLOG_PAGE = 20;
+const HLOG_STEP = 30;
+
+function HeroGameLogModal({ heroId, row, games, heroesById, onClose }) {
+  useEscape(onClose);
+  const hero = heroesById[heroId];
+  const rows = useMemo(() => heroGameLog(games, heroId), [games, heroId]);
+  const [vis, setVis] = useState(HLOG_PAGE);
+  const [openKey, setOpenKey] = useState(null); // 展开显示敌我阵容的行（手风琴：同时只开一行）
+  useEffect(() => { setVis(HLOG_PAGE); setOpenKey(null); }, [heroId]);
+  const shown = rows.slice(0, vis);
+  const lane = hero?.lanes?.[0];
+  const roles = hero?.roles ?? [];
+  // 主表行（含 Ban 的英雄也可能无出场）：缺席时按日志行现算，不出完整指标
+  const s = row ?? (() => {
+    const bp = rows.filter((r) => r.side === 'blue');
+    const rp = rows.filter((r) => r.side === 'red');
+    return {
+      picks: rows.length, pickWins: rows.filter((r) => r.win).length,
+      bluePicks: bp.length, redPicks: rp.length,
+      bluePickWins: bp.filter((r) => r.win).length, redPickWins: rp.filter((r) => r.win).length,
+    };
+  })();
+
+  // 一侧阵容的 5 个英雄 chip：头像 + 英雄名 + 选手名（本英雄金色高亮）
+  const lineupChips = (picks) => picks.map((p, i) => {
+    const info = heroesById[p.hero];
+    const tip = `${info?.name ?? `#${p.hero}`}${p.player ? ` · ${p.player}` : ''}${p.floor ? `（${p.floor}楼）` : ''}`;
+    return (
+      <div key={`${p.hero}-${i}`} className={`hlog-chip ${p.hero === heroId ? 'is-self' : ''}`} title={tip}>
+        <HeroAvatar hero={info} size={30} />
+        <span className="hlog-chip-hero">{info?.name ?? `#${p.hero}`}</span>
+        {p.player ? <span className="hlog-chip-player">{p.player}</span> : null}
+      </div>
+    );
+  });
+  // 一侧 Ban 的英雄 chip（灰化小头像；空禁 null 显示占位）
+  const banChips = (bans) => bans.map((h, i) => {
+    if (h == null) {
+      return (
+        <div key={`empty-${i}`} className="hlog-chip hlog-chip-ban" title="空禁（放弃该条 Ban 占位）">
+          <div className="avatar hlog-empty-ban">空</div>
+          <span className="hlog-chip-hero">空禁</span>
+        </div>
+      );
+    }
+    const info = heroesById[h];
+    return (
+      <div key={`${h}-${i}`} className="hlog-chip hlog-chip-ban" title={`Ban：${info?.name ?? `#${h}`}`}>
+        <HeroAvatar hero={info} size={24} />
+        <span className="hlog-chip-hero">{info?.name ?? `#${h}`}</span>
+      </div>
+    );
+  });
+  // 展开区一侧：阵容 + 本局 Ban（盲选局无 Ban）
+  const sideBlock = (label, cls, picks, bans, blind) => (
+    <div className="hlog-side">
+      <div className={`hlog-side-label ${cls}`}>{label}</div>
+      <div className="hlog-chips">{lineupChips(picks)}</div>
+      <div className="hlog-bans">
+        <span className="hlog-bans-label">{blind ? '' : 'Ban'}</span>
+        {blind ? <span className="dim" style={{ fontSize: 11 }}>盲选局 · 无 Ban</span> : banChips(bans)}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="modal-mask" onClick={onClose}>
+      <div className="modal modal-replay modal-scroll" onClick={(e) => e.stopPropagation()}>
+        <div className="replay-head">
+          <h3 className="hlog-title">
+            <HeroAvatar hero={hero} size={44} />
+            <span className="hlog-name">{hero?.name ?? `#${heroId}`}</span>
+            {roles.map((r) => <span key={r} className="hlog-tag">{r}</span>)}
+            {lane && <span className="hlog-tag hlog-tag-lane" title="主分路（选人推荐位置口径）">{lane}</span>}
+          </h3>
+          <button className="btn btn-ghost btn-sm" onClick={onClose}>关闭</button>
+        </div>
+        <div className="hlog-meta">
+          <span className="hlog-mi"><b>{s.picks}</b>出场</span>
+          <span className="hlog-mi"><b>{s.pickWins}</b>胜场</span>
+          <span className="hlog-mi" title="该英雄被选用且所在队伍获胜的局数 ÷ 被选用总局数">
+            <b>{s.picks > 0 ? `${pct(s.pickWins, s.picks)}%` : '—'}</b>选用胜率
+          </span>
+          <span className="hlog-mi"><b className="blue-text">{s.bluePicks}</b><span className="blue-text">蓝方选</span></span>
+          <span className="hlog-mi" title="该英雄被蓝方选用且蓝方获胜的局数 ÷ 蓝方选用总局数">
+            <b className="blue-text">{s.bluePicks > 0 ? `${pct(s.bluePickWins, s.bluePicks)}%` : '—'}</b><span className="blue-text">蓝方胜率</span>
+          </span>
+          <span className="hlog-mi"><b className="red-text">{s.redPicks}</b><span className="red-text">红方选</span></span>
+          <span className="hlog-mi" title="该英雄被红方选用且红方获胜的局数 ÷ 红方选用总局数">
+            <b className="red-text">{s.redPicks > 0 ? `${pct(s.redPickWins, s.redPicks)}%` : '—'}</b><span className="red-text">红方胜率</span>
+          </span>
+        </div>
+        <div className="table-wrap">
+          <table className="data-table hlog-table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>赛事</th>
+                <th title="选用该英雄的一方（括号内为该局蓝/红方）">对阵</th>
+                <th>选手</th>
+                <th>结果</th>
+                <th className="hlog-caret-col" aria-label="展开" />
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r) => (
+                <React.Fragment key={r.key}>
+                  <tr
+                    className={`hlog-row ${openKey === r.key ? 'on' : ''}`}
+                    onClick={() => setOpenKey(openKey === r.key ? null : r.key)}
+                  >
+                    <td className="num">{r.date}</td>
+                    <td>{r.event}</td>
+                    <td>
+                      <span className={r.side === 'blue' ? 'blue-text' : 'red-text'}>
+                        {r.teamShort}（{r.side === 'blue' ? '蓝' : '红'}）
+                      </span>
+                      <span className="dim"> vs </span>
+                      {r.oppShort}
+                      {r.blind && <span className="hlog-blind" title="巅峰对决盲选局（双方可同选）">盲选</span>}
+                    </td>
+                    <td>{r.player ?? '—'}</td>
+                    <td><span className={r.win ? 'tag-win' : 'tag-loss'}>{r.win ? '胜' : '负'}</span></td>
+                    <td className="hlog-caret-col"><span className={`hlog-caret ${openKey === r.key ? 'open' : ''}`}>▸</span></td>
+                  </tr>
+                  {openKey === r.key && (
+                    <tr className="hlog-detail">
+                      <td colSpan={6}>
+                        <div className="hlog-lineups">
+                          {sideBlock(`${r.teamShort}（我方）`, r.side === 'blue' ? 'sl-blue' : 'sl-red', r.teamPicks, r.teamBans, r.blind)}
+                          <div className="hlog-vs">vs</div>
+                          {sideBlock(`${r.oppShort}（对方）`, r.side === 'blue' ? 'sl-red' : 'sl-blue', r.oppPicks, r.oppBans, r.blind)}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))}
+              {rows.length === 0 && (
+                <tr><td colSpan={6} className="dim" style={{ textAlign: 'center', padding: '18px 0' }}>该英雄在当前筛选下没有出场记录</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        {rows.length > vis && (
+          <div className="table-foot">
+            <button className="btn btn-ghost btn-sm" onClick={() => setVis((v) => v + HLOG_STEP)}>
+              显示更早的 {Math.min(HLOG_STEP, rows.length - vis)} 场（剩余 {rows.length - vis}）
+            </button>
+          </div>
+        )}
+        <div className="mini-note" style={{ textAlign: 'center', marginTop: 8 }}>
+          统计范围随页面顶部筛选（当前 {games.length} 局）· 按日期新→旧 · 点击行查看敌我阵容
+        </div>
+      </div>
+    </div>
   );
 }
 

@@ -18,7 +18,7 @@ import { recordingReducer } from '../src/record/recording.js';
 import { okDate, validSeriesRoster, validateSeriesPayload } from '../server/validate.mjs';
 import {
   seriesRoundKeys, groupByRound, allTeamStats, comboStats, roundDefs, customStageDefs, floorShiftRows,
-  comboShiftRows, trioShiftRows, heroRivalStats, heroTrendRows,
+  comboShiftRows, trioShiftRows, heroRivalStats, heroTrendRows, heroGameLog, heroStats,
 } from '../src/analysis/compute.js';
 
 let failed = 0;
@@ -378,6 +378,71 @@ const mkRound = (seriesId, eventId, date, note = '', stage = '常规赛') => ({
   ok('[trend] ban 计入 BP 率、零出场月份为 0', jul.bans === 1 && jul.banRate === 50 && jul.bpRate === 50
     && aug.picks === 0 && aug.bpRate === 0);
   ok('[trend] 未出场英雄返回空数组', heroTrendRows(games, 999).length === 3 && heroTrendRows(games, 999)[0].picks === 0);
+}
+
+/* ================= 英雄统计：蓝红方选用与胜场（heroStats） ================= */
+{
+  const gameOf = (blueHeroes, redHeroes, blueWins) => ({
+    winnerSide: blueWins ? 'blue' : 'red',
+    blue: { teamId: 1, teamName: 'A', bans: [], picks: blueHeroes.map((hero, i) => ({ hero, playerIdx: i, floor: 1 })) },
+    red: { teamId: 2, teamName: 'B', bans: [], picks: redHeroes.map((hero, i) => ({ hero, playerIdx: i, floor: 1 })) },
+  });
+  const games = [
+    gameOf([100, 101, 102, 103, 104], [200, 201, 202, 203, 204], true),  // 100 蓝方胜
+    gameOf([105, 106, 107, 108, 109], [100, 205, 206, 207, 208], false), // 100 红方、红胜（blueWins=false）
+    { ...gameOf([100], [100], true), blind: true },                      // 盲选：双方同选 100，蓝胜（红侧同选但负）
+  ];
+  const s = heroStats(games).get(100);
+  ok('[hstats] 蓝红方选用与各自胜场（盲选双选两侧各计一次）',
+    s.picks === 4 && s.pickWins === 3
+      && s.bluePicks === 2 && s.bluePickWins === 2
+      && s.redPicks === 2 && s.redPickWins === 1,
+    JSON.stringify(s));
+}
+
+/* ================= 英雄近期比赛日志（heroGameLog） ================= */
+{
+  // 与 flattenGames 产物同构的最小局记录（heroGameLog 只读这些字段）
+  const gameOf = (key, date, seriesId, gameNo, { bluePicks, redPicks, blueBans = [], redBans = [], blueWins = true, blind = false } = {}) => ({
+    key, date, seriesId, gameNo, blind, event: 'E', stage: '常规赛',
+    winnerSide: blueWins ? 'blue' : 'red',
+    blue: {
+      teamId: 1, teamName: '队A', short: 'A', bans: blueBans,
+      picks: bluePicks.map(([hero, player, floor, pIdx], i) => ({ hero, player, floor, playerIdx: pIdx ?? i })),
+    },
+    red: {
+      teamId: 2, teamName: '队B', short: 'B', bans: redBans,
+      picks: redPicks.map(([hero, player, floor, pIdx], i) => ({ hero, player, floor, playerIdx: pIdx ?? i })),
+    },
+  });
+  const games = [
+    gameOf('s1-1', '2026-10-01', 1, 1, { bluePicks: [[100, '甲', 1]], redPicks: [[200, '乙', 2]] }),
+    gameOf('s1-2', '2026-10-01', 1, 2, { bluePicks: [[100, '甲', 3]], redPicks: [[201, '丙', 1]], blueWins: false }),
+    // 选人手序与位置错开：100 于 2 手选出但打位置 0，验证阵容按位置排序；蓝方 Ban 含空禁
+    gameOf('s2-1', '2026-10-05', 2, 1, {
+      bluePicks: [[202, '丁', 1, 2], [203, '戊', 2, 1], [204, '己', 3, 3]],
+      redPicks: [[100, '甲', 1, 0], [205, '庚', 2, 1], [206, '辛', 3, 2]],
+      blueBans: [300, null, 301], redBans: [302],
+    }),
+    gameOf('s3-1', '2026-10-03', 3, 7, { bluePicks: [[100, '戊', 1]], redPicks: [[100, '己', 1]], blueWins: true, blind: true }),
+  ];
+  const rows = heroGameLog(games, 100);
+  ok('[hlog] 按日期新→旧、同系列赛内局号大→小',
+    rows.map((r) => r.key).join() === 's2-1-red,s3-1-blue,s3-1-red,s1-2-blue,s1-1-blue', rows.map((r) => r.key).join());
+  ok('[hlog] 胜负随选用方：红方选用该局蓝胜=负',
+    rows[0].win === false && rows[1].win === true && rows[2].win === false && rows[4].win === true,
+    rows.map((r) => r.win).join());
+  ok('[hlog] 盲选局双方同选产生两条、key 不冲突', rows.filter((r) => r.key.startsWith('s3-1')).length === 2
+    && rows[1].side === 'blue' && rows[1].player === '戊' && rows[2].side === 'red' && rows[2].player === '己');
+  ok('[hlog] 敌我阵容按位置（playerIdx）排序，与选人手序无关；带选手名',
+    rows[0].teamPicks.map((p) => p.hero).join() === '100,205,206' && rows[0].teamPicks[0].player === '甲'
+      && rows[0].oppPicks.map((p) => p.hero).join() === '203,202,204',
+    `${rows[0].teamPicks.map((p) => p.hero)} vs ${rows[0].oppPicks.map((p) => p.hero)}`);
+  ok('[hlog] 双方 Ban 列表（空禁 null 原样保留）',
+    rows[0].oppBans.join() === '300,,301' && rows[0].teamBans.join() === '302',
+    `${rows[0].teamBans} / ${rows[0].oppBans}`);
+  ok('[hlog] 对手/楼层/队伍字段映射', rows[3].oppShort === 'B' && rows[3].floor === 3 && rows[3].teamShort === 'A' && rows[3].side === 'blue');
+  ok('[hlog] 未出场英雄返回空数组', heroGameLog(games, 999).length === 0);
 }
 
 /* ================= 楼层变化（floorShiftRows） ================= */
