@@ -3,6 +3,12 @@
 从「全局 BP 模拟器」扩展而来的王者荣耀 Ban/Pick 数据平台，包含五个模块。
 开源仓库：https://github.com/wbc23/kpl-global-bp
 
+文档导航：
+
+- [开发交接](AGENTS.md)：环境、业务约定与数据保护；接手开发先读。
+- 本文：功能使用、运行命令与数据模型。
+- [变更记录](CHANGELOG.md)：按需查询功能历史和用户决定。
+
 | 模块 | 功能 |
 | --- | --- |
 | **模拟推演** | 原 v1 全局 BP 模拟器（BO3/5/7、全局锁定、巅峰对决），进度存 localStorage |
@@ -129,6 +135,7 @@ event_teams(id, event_id, team_id)  赛事参赛战队（无记录=未设置，�
 ├── server/
 │   ├── index.mjs           Express API + 静态托管（meta/teams/players/events/series/games/schedule/rosters 大名单/events/:id/teams 参赛战队）
 │   ├── db.mjs              node:sqlite 建库、预置数据、选手吸收
+│   ├── validate.mjs        日期与阵容载荷校验（纯函数）
 │   └── adapters.mjs        同步适配器（未使用，遗留）
 ├── scripts/
 │   ├── herolist.raw.json       官方英雄原始数据

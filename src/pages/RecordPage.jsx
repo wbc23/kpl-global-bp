@@ -46,12 +46,23 @@ const notifySeriesSaved = () => window.dispatchEvent(new Event('kpl-series-saved
 const lockSession = (sid) => { savingSessions.add(sid); notifyDraftsChanged(); };
 const unlockSession = (sid) => { savingSessions.delete(sid); notifyDraftsChanged(); };
 
-/** 改判在途的对局集合（模块级：跨弹窗实例与页面卸载存活）。改判请求+刷新完成前，
- *  任何路径（含离开页面再回来、另开回放）都不得对该局进入 BP 编辑——防止编辑器
- *  持有改判前的旧胜者、保存时把已改判的胜者写回旧值（R1 跨页面路径） */
+/** 改判状态机（模块级：跨弹窗实例与页面卸载存活，同一 SPA 会话内共享）——
+ *  fixingGames：改判请求在途的局（game id）。在途期间任何路径（含离开页面再回来、
+ *  另开回放、新弹窗实例）不得对该局再改判或进入 BP 编辑，入口需实时查集合。
+ *  fixVersion：数据纪元，每次改判成功落库时 +1——"请求成功返回"≠"读到了改判后的
+ *  数据"，读取开始后纪元又变（期间又有改判落库）的响应不可接受，需重拉（S1 3.2）。
+ *  pendingFixGames：game id → 该局改判落库时的纪元。某局可编辑 = 不在途且本页已确认
+ *  数据的纪元（dataVersion）≥ 其落库纪元——"改判解锁"≠"本页数据就绪"，只有本页
+ *  reload 在三重守卫（页面存活/最新请求/纪元未变）下成功才推进 dataVersion 并修剪
+ *  pending；失败或旧响应不得解除门禁。编辑回调额外从已确认 seriesList 按 id 重新
+ *  解析数据，不信任回放持有的旧快照（S1 3.1）。 */
 const fixingGames = new Set();
-/** 改判成功通知：挂载中的列表页重拉数据并关闭已过期的回放（其 series 快照早于该改判） */
-const notifyFixApplied = () => window.dispatchEvent(new Event('kpl-fix-applied'));
+let fixVersion = 0;
+const pendingFixGames = new Map();
+/** 改判成功通知（定向，带 gameId/seriesId/纪元）：挂载中的列表页重拉数据（三重守卫
+ *  通过才推进本页纪元），仅关闭确实受影响（同系列赛、持有旧快照）的回放（S2） */
+const notifyFixApplied = (gameId, seriesId, version) =>
+  window.dispatchEvent(new CustomEvent('kpl-fix-applied', { detail: { gameId, seriesId, version } }));
 
 /** 保存系列赛：继续录入的会话走尾部追加（只写会话建立后新录的局，库内旧局保持
  *  服务端版本——期间通过回放做的修正不会被草稿副本覆盖，局数不符时服务端 409），
@@ -108,17 +119,24 @@ export default function RecordPage({ heroesById }) {
     window.addEventListener('kpl-series-saved', reload);
     return () => window.removeEventListener('kpl-series-saved', reload);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // 改判成功（含离开页面后完成的迟到改判）：重拉列表；打开中的回放持有的 series
-  // 快照已过期，一并失效关闭——用户重开即拿到改判后的数据
+  // 改判成功（含离开页面后完成的迟到改判）：重拉列表（三重守卫通过才推进本页数据纪元；
+  // 该局的数据门禁解除）；**定向**关闭受影响的回放（同系列赛、持有旧快照），
+  // 无关比赛的回放保持打开（S2——通知带 seriesId，不再全局关闭）
   useEffect(() => {
-    const onFixed = () => {
+    const onFixed = ({ detail }) => {
       reload();
-      replayTokenRef.current += 1;
-      setReplay(null);
+      const sid = detail?.seriesId;
+      if (sid != null && replayRef.current != null && String(replayRef.current.id) === String(sid)) {
+        replayTokenRef.current += 1;
+        setReplay(null);
+      }
     };
     window.addEventListener('kpl-fix-applied', onFixed);
     return () => window.removeEventListener('kpl-fix-applied', onFixed);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // onFixed 注册于 [] 依赖（不随 replay 重绑），经 ref 读取当前打开的回放
+  const replayRef = useRef(null);
+  useEffect(() => { replayRef.current = replay; }, [replay]);
   // 回放打开期间对列表内容区启用 inert：阻断键盘焦点绕到背景的回放/编辑/继续录入
   // 按钮（弹窗内禁用只挡鼠标路径，Tab+Enter 仍可另开回放——复核实测，R1 3.2）
   const listRef = useRef(null);
@@ -146,12 +164,40 @@ export default function RecordPage({ heroesById }) {
     return null;
   });
 
+  // 本页请求序号 / 页面存活 / 已确认数据纪元——reload 三重守卫的状态载体（S1 3.2：
+  // 乱序旧响应、已卸载页面的迟到 reload、读取期间又落库的改判，都不能推进本页数据）
+  const reloadSeqRef = useRef(0);
+  const pageAliveRef = useRef(true);
+  useEffect(() => {
+    pageAliveRef.current = true; // StrictMode 双执行后恢复（同 aliveRef 的 setup 回置）
+    return () => { pageAliveRef.current = false; };
+  }, []);
+  const dataVersionRef = useRef(0); // 本页 seriesList 已确认覆盖的改判纪元
+
   const reload = async () => {
+    const seq = ++reloadSeqRef.current;
+    const startVersion = fixVersion; // 本次读取开始的纪元
     try {
       const [m, s] = await Promise.all([api.meta(), api.series()]);
+      // 三重守卫：已卸载页面（不动 UI、不动全局门禁）；被后续请求替代（丢弃防乱序覆盖）；
+      // 读取期间又有改判落库（本次数据不可确认，自动重拉直到读到稳定纪元）
+      if (!pageAliveRef.current || seq !== reloadSeqRef.current) return false;
+      if (fixVersion !== startVersion) return reload();
       setMeta(m); setSeriesList(s); setError('');
+      dataVersionRef.current = startVersion;
+      // 本页已确认覆盖落库纪元的局，解除其"待刷新"门禁（仅本页在世且最新时执行）
+      for (const [gid, v] of pendingFixGames) {
+        if (v <= startVersion) pendingFixGames.delete(gid);
+      }
+      // 打开中的回放换为已确认的新快照（S1 3.1：列表已红胜时回放不得仍显示蓝胜；
+      // 系列赛已被删除则关闭）
+      setReplay((prev) => (prev ? (s.find((x) => x.id === prev.id) ?? null) : prev));
+      return true;
     } catch (e) {
-      setError(`数据服务不可达：${e.message}（请先运行 npm run dev 或 npm start）`);
+      if (pageAliveRef.current && seq === reloadSeqRef.current) {
+        setError(`数据服务不可达：${e.message}（请先运行 npm run dev 或 npm start）`);
+      }
+      return false;
     }
   };
 
@@ -248,6 +294,11 @@ export default function RecordPage({ heroesById }) {
   }
 
   const t1Wins = (s) => s.games.filter((g) => (g.winner === 'blue' ? g.blue1 : !g.blue1)).length;
+
+  // 某局是否可编辑/可再改判：不在途，且本页已确认的数据纪元覆盖该局最近一次落库纪元
+  // （每次渲染重建闭包；异步回调执行时的实时校验也经它读取 dataVersionRef）
+  const isGameReady = (gid) => !fixingGames.has(gid)
+    && (pendingFixGames.get(gid) ?? 0) <= dataVersionRef.current;
 
   return (
     <div className="page">
@@ -390,13 +441,19 @@ export default function RecordPage({ heroesById }) {
             setReplay(null);
           }}
           isCurrent={() => replayTokenRef.current === replayToken}
+          isGameReady={isGameReady}
           onChanged={reload}
           onEdit={(g) => {
-            // 转入编辑同样使回放实例失效；改判在途时编辑入口已被 fixing 门禁
-            // （R1：防止编辑器持有改判前的旧 game，保存时把旧胜者写回）
+            // 真正的编辑回调处实时查门禁（S1：渲染时的条件可能滞后于状态变化）——
+            // 改判在途或本页数据未确认到该局最新改判时，禁止建立编辑会话
+            if (fixingGames.has(g.id) || !isGameReady(g.id)) return;
+            // 从已确认的 seriesList 按 id 重新解析（S1 3.1：不信任回放闭包传来的
+            // 旧快照——回放可能是本页刷新前打开的，其 winner 早于最近一次改判）
+            const freshSeries = seriesList.find((s) => s.id === replay.id) ?? replay;
+            const freshGame = freshSeries.games.find((x) => x.id === g.id) ?? g;
             replayTokenRef.current += 1;
-            editDispatch({ type: '@@RESET', recording: createEditRecording(replay, g) });
-            setEditGame({ series: replay, game: g });
+            editDispatch({ type: '@@RESET', recording: createEditRecording(freshSeries, freshGame) });
+            setEditGame({ series: freshSeries, game: freshGame });
             setReplay(null);
           }}
         />
@@ -1424,18 +1481,25 @@ function RecordEditSession({ rec, dispatch, heroesById, series, game, onExit }) 
 }
 
 /* ================= 回放 ================= */
-function ReplayModal({ series, heroesById, onClose, onChanged, onEdit, isCurrent }) {
+function ReplayModal({ series, heroesById, onClose, onChanged, onEdit, isCurrent, isGameReady }) {
   // 改判在途互斥（C02）：期间禁 Esc/改判按钮，防重复提交；失败 alert 按实例归属
   const [fixing, setFixing] = useState(false);
   useEscape(onClose, !fixing);
-  // 卸载即失效（含用户关闭、转入编辑、离开页面）：迟到的失败请求不再弹全局 alert（R1 3.3）
+  // 卸载即失效（含用户关闭、转入编辑、离开页面）：迟到的失败请求不再弹全局 alert（R1 3.3）。
+  // setup 显式回置 true——StrictMode 开发模式会 setup→cleanup→setup 双执行，只写 cleanup
+  // 会让第二次 setup 后仍为 false，当前弹窗的真实失败被误抑制（S5，仅影响 dev 模式）
   const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
   const fixWinner = async (game, next) => {
-    if (fixing) return;
+    // 入口实时查共享状态机（S1b：局部 fixing 挡不住重进页面后的新弹窗实例；
+    // 本页数据未确认到该局最新改判时也禁止再改判——列表显示的还是旧胜者）
+    if (fixing || fixingGames.has(game.id) || !isGameReady(game.id)) return;
     if (!window.confirm(`确认把第 ${game.gameNo} 局改判为${next === 'blue' ? '蓝方' : '红方'}获胜？`)) return;
     setFixing(true);
-    fixingGames.add(game.id); // 跨弹窗实例与页面卸载的在途标记：期间任何路径不得编辑该局
+    fixingGames.add(game.id);
     let applied = false;
     try {
       await api.updateGameWinner(game.id, next);
@@ -1446,8 +1510,14 @@ function ReplayModal({ series, heroesById, onClose, onChanged, onEdit, isCurrent
       // 旧实例的失败不弹全局 alert 打扰当前查看的新回放；已卸载（离页/关闭）同样抑制
       if (aliveRef.current && (isCurrent ? isCurrent() : true)) alert(e.message);
     } finally {
+      // 落库即推进数据纪元并按纪元登记"待本页确认"——fixingGames 解锁 ≠ 数据就绪，
+      // 各页 reload 在三重守卫下确认到该纪元后才解除该局门禁（S1）
+      if (applied) {
+        const v = ++fixVersion;
+        pendingFixGames.set(game.id, v);
+        notifyFixApplied(game.id, series.id, v);
+      }
       fixingGames.delete(game.id);
-      if (applied) notifyFixApplied(); // 数据已变：挂载中的列表刷新、过期回放关闭
       setFixing(false);
     }
   };
@@ -1494,8 +1564,10 @@ function ReplayModal({ series, heroesById, onClose, onChanged, onEdit, isCurrent
             nodes.push(
               <ReplayGame
                 key={game.id || i} gameNo={game.gameNo} game={game} series={series} heroesById={heroesById}
-                onFix={game.id && !fixing ? (next) => fixWinner(game, next) : undefined}
-                onEdit={game.id && !fixing && !fixingGames.has(game.id) ? onEdit : undefined}
+                onFix={game.id && !fixing && !fixingGames.has(game.id) && isGameReady(game.id)
+                  ? (next) => fixWinner(game, next) : undefined}
+                onEdit={game.id && !fixing && !fixingGames.has(game.id) && isGameReady(game.id)
+                  ? onEdit : undefined}
               />
             );
             return nodes;
