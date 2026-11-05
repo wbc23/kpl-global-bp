@@ -72,6 +72,16 @@ const LANE_PRIMARY = {
  */
 const PY_EXTRA = {};
 
+/**
+ * 拼音人工修正表（替换自动生成结果）：多音字自动注音与惯用读音不一致时，
+ * 在此指定该英雄名的完整检索词（全拼 + 首字母）。例：宫本武藏的「藏」人名读 zàng，
+ * 自动注音取 cáng（gongbenwucang），在此改为 gongbenwuzang。
+ */
+const PY_FIX = {
+  '宫本武藏': 'gongbenwuzang gbwc',
+  '刘禅': 'liushan lc',
+};
+
 const list = JSON.parse(fs.readFileSync(rawPath, 'utf8'));
 
 // 多形态英雄（如“元流之子(法师/坦克/射手/辅助/刺客)”）按独立条目处理，
@@ -88,7 +98,7 @@ for (const h of list) {
   if (primary) lanes = [primary, ...lanes.filter((l) => l !== primary)];
   // py 仅含英雄名拼音（用户只用名称搜索，称号不参与检索）
   const py = [
-    pinyinFn ? pinyinKeys(name) : (prevPy[h.ename] || ''),
+    pinyinFn ? (PY_FIX[name] || pinyinKeys(name)) : (PY_FIX[name] || prevPy[h.ename] || ''),
     PY_EXTRA[name] || '',
   ].filter(Boolean).join(' ');
   heroes.push({ id: h.ename, name, title: h.title || '', py, roles, lanes });

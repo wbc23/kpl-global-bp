@@ -413,7 +413,7 @@
     "id": 130,
     "name": "宫本武藏",
     "title": "剑圣",
-    "py": "gongbenwucang gbwc",
+    "py": "gongbenwuzang gbwc",
     "roles": [
       "战士",
       "刺客"
@@ -768,7 +768,7 @@
     "id": 114,
     "name": "刘禅",
     "title": "暴走机关",
-    "py": "liuchan lc",
+    "py": "liushan lc",
     "roles": [
       "辅助",
       "坦克"

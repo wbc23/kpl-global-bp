@@ -9,6 +9,7 @@
  * 改动 BP 规则、录入校验或分析口径后跑一遍；新增修复时请把回归场景补进来。
  */
 import { getFlow, winsNeeded, isBlindDecider } from '../src/bp/rules.js';
+import fs from 'node:fs';
 import { usedHeroesByPlayer, usedHeroGroups } from '../src/bp/store.js';
 import { heroMatch } from '../src/data/heroSearch.js';
 import {
@@ -532,6 +533,14 @@ const mkRound = (seriesId, eventId, date, note = '', stage = '常规赛') => ({
   ok('[search] 不做子序列：skzh 不命中司空震', !m('skzh').includes('司空震'), m('skzh').join(','));
   ok('[search] 不做子序列：sz 不命中司空震', !m('sz').includes('司空震'));
   ok('[search] 空查询恒命中、null hero 不命中', heroMatch(H.guanyu, '  ') === true && heroMatch(null, 'gy') === false);
+  // 生成数据回归：多音字人工修正表（refresh-heroes.mjs 的 PY_FIX）重生成后不被丢失
+  const heroesJson = JSON.parse(fs.readFileSync(new URL('../src/data/heroes.json', import.meta.url), 'utf8'));
+  const gbwc = heroesJson.find((h) => h.name === '宫本武藏');
+  ok('[search] 宫本武藏 py=zàng 读音（PY_FIX 修正保留）',
+    !!gbwc && gbwc.py.includes('gongbenwuzang') && !gbwc.py.includes('cang'), gbwc?.py);
+  const liushan = heroesJson.find((h) => h.name === '刘禅');
+  ok('[search] 刘禅 py=shàn 读音（PY_FIX 修正保留）',
+    !!liushan && liushan.py.includes('liushan') && !liushan.py.includes('chan'), liushan?.py);
 }
 
 console.log(failed === 0 ? `\n全部通过（${count} 项）` : `\n${failed}/${count} 项失败`);
