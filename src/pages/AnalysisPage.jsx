@@ -5,7 +5,7 @@ import HeroAvatar from '../components/HeroAvatar.jsx';
 import { heroMatch } from '../data/heroSearch.js';
 import { LANE_BADGES, DEFAULT_STAGES, CUSTOM_STAGE_ORDER } from '../data/constants.js';
 import {
-  flattenGames, filterGames, heroStats, heroGameLog, teamStats, comboStats,
+  flattenGames, filterGames, heroStats, heroGameLog, matchupStats, teamStats, comboStats,
   overviewStats, PAIR_DEFS, pct,
   heroCounterScene, heroCounteredByScene, comboCounterScene, heroRivalStats, heroTrendRows,
   TRIO_DEFS, trioComboStats,
@@ -818,6 +818,7 @@ function HeroRivalView({ games, heroesById }) {
   const effHeroId = heroOptions.find((o) => o.heroId === Number(heroId))?.heroId ?? heroOptions[0]?.heroId;
   return (
     <>
+      <MatchupLookup games={games} heroesById={heroesById} />
       <div className="panel rec-toolbar">
         <span className="filter-label">选择英雄</span>
         <select value={heroId} onChange={(e) => setHeroId(e.target.value)}
@@ -832,6 +833,145 @@ function HeroRivalView({ games, heroesById }) {
       <HeroRivalSection games={games} heroesById={heroesById} heroId={effHeroId} />
       <HeroCounterSection games={games} heroesById={heroesById} heroId={effHeroId} />
     </>
+  );
+}
+
+/* ---- 自定义对位查询：己方英雄/两英雄组合 vs 对方英雄/两英雄组合 的对位战绩 ---- */
+
+/** 对位查询的英雄输入框：支持名称/拼音/首字母，唯一命中自动选定（绿框），
+ *  多候选弹下拉点选（onMouseDown 抢在 blur 前生效），↓↑ 移动、⏎ 选定、Esc 关闭 */
+function HeroInput({ heroes, value, onChange, placeholder }) {
+  const [open, setOpen] = useState(false);
+  const [hi, setHi] = useState(0);
+  const q = value.trim().toLowerCase();
+  const matches = useMemo(
+    () => (q ? heroes.filter((h) => heroMatch(h, q)).slice(0, 8) : []),
+    [q, heroes], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const resolved = useMemo(
+    () => (q ? (heroes.find((h) => h.name === value.trim()) ?? (matches.length === 1 ? matches[0] : null)) : null),
+    [value, heroes, matches], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  useEffect(() => { setHi(0); }, [q]);
+  const pick = (h) => { onChange(h.name); setOpen(false); };
+  return (
+    <span className="matchup-input">
+      <input
+        value={value}
+        placeholder={placeholder}
+        className={resolved ? 'resolved' : ''}
+        title="输入英雄名或拼音（gy=关羽），唯一命中自动选定；多候选时从下拉选择"
+        onChange={(e) => { onChange(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { setOpen(false); return; }
+          if (!open || matches.length === 0) return;
+          if (e.key === 'ArrowDown') { e.preventDefault(); setHi((i) => (i + 1) % matches.length); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((i) => (i - 1 + matches.length) % matches.length); }
+          else if (e.key === 'Enter') { e.preventDefault(); pick(matches[hi]); }
+        }}
+      />
+      {open && matches.length > 0 && (
+        <ul className="matchup-sug">
+          {matches.map((h, i) => (
+            <li
+              key={h.id}
+              className={i === hi ? 'on' : ''}
+              onMouseDown={(e) => { e.preventDefault(); pick(h); }}
+              onMouseEnter={() => setHi(i)}
+            >
+              <HeroAvatar hero={h} size={20} />
+              {h.name}
+              {resolved?.id === h.id ? ' ✓' : ''}
+            </li>
+          ))}
+        </ul>
+      )}
+    </span>
+  );
+}
+
+function MatchupLookup({ games, heroesById }) {
+  // 候选全集：当前筛选内登场的按 Pick+Ban 热度降序在前，未登场的按 id 跟后（零样本也可查询）
+  const heroes = useMemo(() => {
+    const stats = heroStats(games);
+    const all = Object.values(heroesById);
+    const heat = (h) => ((stats.get(h.id)?.picks ?? 0) + (stats.get(h.id)?.bans ?? 0));
+    return [
+      ...all.filter((h) => stats.has(h.id)).sort((a, b) => heat(b) - heat(a)),
+      ...all.filter((h) => !stats.has(h.id)).sort((a, b) => a.id - b.id),
+    ];
+  }, [games, heroesById]);
+
+  // 输入值 → 英雄：精确名称或唯一拼音命中；解析失败（空/歧义）= 未选定
+  const resolve = (text) => {
+    const t = text.trim().toLowerCase();
+    if (!t) return null;
+    const exact = heroes.find((h) => h.name === text.trim());
+    if (exact) return exact;
+    const m = heroes.filter((h) => heroMatch(h, t));
+    return m.length === 1 ? m[0] : null;
+  };
+
+  const [own1, setOwn1] = useState(''); // 己方英雄 A（必选）
+  const [own2, setOwn2] = useState(''); // 己方英雄 B（可选，组成组合）
+  const [opp1, setOpp1] = useState(''); // 对方英雄 A（必选）
+  const [opp2, setOpp2] = useState(''); // 对方英雄 B（可选，组成组合）
+  const ownSel = [...new Set([resolve(own1), resolve(own2)].filter(Boolean))];
+  const oppSel = [...new Set([resolve(opp1), resolve(opp2)].filter(Boolean))];
+  const pending = [own1, own2, opp1, opp2].some((v) => v.trim() && !resolve(v)); // 有输入但未唯一匹配
+  const ready = ownSel.length > 0 && oppSel.length > 0;
+  const r = ready ? matchupStats(games, ownSel.map((h) => h.id), oppSel.map((h) => h.id)) : null;
+
+  return (
+    <Section title="自定义对位查询（英雄 / 组合 vs 英雄 / 组合）">
+      <div className="matchup-bar">
+        <span className="filter-label">己方</span>
+        <HeroInput heroes={heroes} value={own1} onChange={setOwn1} placeholder="英雄名/拼音" />
+        <span className="matchup-plus">+</span>
+        <HeroInput heroes={heroes} value={own2} onChange={setOwn2} placeholder="第二英雄（可选）" />
+        <span className="matchup-vs">vs</span>
+        <span className="filter-label">对方</span>
+        <HeroInput heroes={heroes} value={opp1} onChange={setOpp1} placeholder="英雄名/拼音" />
+        <span className="matchup-plus">+</span>
+        <HeroInput heroes={heroes} value={opp2} onChange={setOpp2} placeholder="第二英雄（可选）" />
+      </div>
+      {!ready ? (
+        <div className="empty-hint">
+          两侧各输入至少 1 名英雄（名称/拼音均可，唯一命中自动选定；第二英雄可选，组成两英雄组合）
+          {pending && <span style={{ color: 'var(--red)' }}>；有输入尚未唯一匹配，请从下拉中选择</span>}
+        </div>
+      ) : (
+        <div className="matchup-result">
+          <div className="matchup-heroes">
+            <span className="filter-label">己方</span>
+            {ownSel.map((h) => <HeroName key={`own-${h.id}`} heroesById={heroesById} id={h.id} size={26} />)}
+            <span className="matchup-vs">vs</span>
+            <span className="filter-label">对方</span>
+            {oppSel.map((h) => <HeroName key={`opp-${h.id}`} heroesById={heroesById} id={h.id} size={26} />)}
+          </div>
+          {r.games > 0 ? (
+            <div className="matchup-line">
+              <span>对局 <b>{r.games}</b></span>
+              <span className="tag-win">胜 {r.wins}</span>
+              <span className="tag-loss">负 {r.losses}</span>
+              <WrBar value={r.winRate} />
+            </div>
+          ) : (
+            <div className="empty-hint">当前筛选下没有这样的对局</div>
+          )}
+          <div className="mini-note" style={{ textAlign: 'center' }}>
+            口径与对位克制一致：己方与对方英雄分属对立两侧才计入、按选用方判胜负、盲选局不计；范围随页面顶部筛选
+          </div>
+          {pending && (
+            <div className="mini-note" style={{ textAlign: 'center', color: 'var(--red)' }}>
+              有输入尚未唯一匹配（已忽略），请从下拉中选择或清空该框
+            </div>
+          )}
+        </div>
+      )}
+    </Section>
   );
 }
 

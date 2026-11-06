@@ -19,7 +19,7 @@ import { recordingReducer } from '../src/record/recording.js';
 import { okDate, validSeriesRoster, validateSeriesPayload } from '../server/validate.mjs';
 import {
   seriesRoundKeys, groupByRound, allTeamStats, comboStats, roundDefs, customStageDefs, floorShiftRows,
-  comboShiftRows, trioShiftRows, heroRivalStats, heroTrendRows, heroGameLog, heroStats,
+  comboShiftRows, trioShiftRows, heroRivalStats, heroTrendRows, heroGameLog, heroStats, matchupStats,
 } from '../src/analysis/compute.js';
 
 let failed = 0;
@@ -399,6 +399,30 @@ const mkRound = (seriesId, eventId, date, note = '', stage = '常规赛') => ({
       && s.bluePicks === 2 && s.bluePickWins === 2
       && s.redPicks === 2 && s.redPickWins === 1,
     JSON.stringify(s));
+}
+
+/* ================= 自定义对位查询（matchupStats） ================= */
+{
+  const gameOf = (bluePicks, redPicks, blueWins = true, blind = false) => ({
+    winnerSide: blueWins ? 'blue' : 'red', blind,
+    blue: { picks: bluePicks.map((hero, i) => ({ hero, playerIdx: i, floor: 1 })) },
+    red: { picks: redPicks.map((hero, i) => ({ hero, playerIdx: i, floor: 1 })) },
+  });
+  const games = [
+    gameOf([100, 101, 102, 103, 104], [200, 201, 202, 203, 204], true),        // 100 蓝方 vs 200+201 → 胜
+    gameOf([105, 100, 106, 107, 108], [200, 201, 205, 206, 207], false),       // 100 蓝方 vs 200+201 → 负
+    gameOf([200, 201, 100, 300, 301], [400, 401, 402, 403, 404], true),        // 100 与 200+201 同侧 → 不计
+    gameOf([100, 500, 501, 502, 503], [200, 504, 505, 506, 507], true),        // 对方只有 200 无 201 → 不计
+    gameOf([100, 101, 102, 103, 104], [200, 201, 202, 203, 204], true, true),  // 盲选局 → 不计
+    gameOf([600, 200, 201, 202, 203], [100, 601, 602, 603, 604], false),       // 100 红方 vs 对侧 200+201 → 胜
+  ];
+  const r = matchupStats(games, [100], [200, 201]);
+  ok('[matchup] 己方单英雄 vs 对方组合（对立侧才计；同侧/半组合/盲选不计）',
+    r.games === 3 && r.wins === 2 && r.losses === 1 && r.winRate === 66.7, JSON.stringify(r));
+  const r2 = matchupStats(games, [100, 105], [200, 201]);
+  ok('[matchup] 己方组合需同场出场', r2.games === 1 && r2.wins === 0 && r2.losses === 1, JSON.stringify(r2));
+  ok('[matchup] 零样本返回 0 场、重复英雄去重', matchupStats(games, [999], [200]).games === 0
+    && matchupStats(games, [100, 100], [200, 201]).games === 3);
 }
 
 /* ================= 英雄近期比赛日志（heroGameLog） ================= */

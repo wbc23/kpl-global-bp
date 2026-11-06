@@ -327,6 +327,29 @@ export function comboCounterScene(games, heroA, heroB) {
 }
 
 /**
+ * 自定义对位查询：己方英雄（1-2 个同场出场）面对对方英雄（1-2 个同场出场）的战绩。
+ * 口径与 heroRivalStats 一致：按选用方对位（己方英雄与对方英雄分属对立两侧才计入），
+ * 盲选局不计；win = 己方英雄所在一方获胜。空列表非法（调用方保证两侧各 ≥1 个）。
+ */
+export function matchupStats(games, ownIds, oppIds) {
+  const own = [...new Set(ownIds)], opp = [...new Set(oppIds)];
+  let n = 0, wins = 0;
+  for (const g of games) {
+    if (g.blind) continue;
+    for (const side of ['blue', 'red']) {
+      const sideHeroes = g[side].picks.map((p) => p.hero);
+      if (!own.every((h) => sideHeroes.includes(h))) continue;
+      const oppSide = side === 'blue' ? 'red' : 'blue';
+      const oppHeroes = g[oppSide].picks.map((p) => p.hero);
+      if (!opp.every((h) => oppHeroes.includes(h))) continue;
+      n += 1;
+      if (g.winnerSide === side) wins += 1;
+    }
+  }
+  return { games: n, wins, losses: n - wins, winRate: pct(wins, n) };
+}
+
+/**
  * 对位克制：某英雄出场时，对方阵容中各英雄 / 两英雄组合的胜负统计。
  * 与 heroStats 同口径：蓝红两侧的出场都算该英雄；每局对每名对方英雄最多计 1 次。
  * 盲选局不计（双方可同选该英雄、胜负归属歧义）；组合键为 "lo|hi"（英雄 id 升序）。
