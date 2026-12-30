@@ -797,8 +797,8 @@ export function floorShiftRows(statsA, statsB, topN = 10) {
 
 /* ================= 全选手一览（选手分析页） ================= */
 
-/** 9. 全部出场选手聚合：出场/胜率/蓝红方胜率/英雄偏好/所属战队 */
-export function allPlayerStats(games) {
+/** 出场、胜率和英雄池只计实际选用。可额外传入筛选范围内已登记但尚未出场的选手。 */
+export function allPlayerStats(games, registered = []) {
   const map = new Map();
   const get = (name) => {
     if (!map.has(name)) map.set(name, {
@@ -826,6 +826,7 @@ export function allPlayerStats(games) {
       }
     }
   }
+  for (const name of registered) get(name);
   return map;
 }
 

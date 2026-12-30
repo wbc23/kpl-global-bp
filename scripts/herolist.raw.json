@@ -1729,5 +1729,33 @@
 		"moss_id": 9403,
 		"roles": "2",
 		"extra_cold_lane": ""
+	},
+	{
+		"ename": 646,
+		"cname": "刀锋宝贝",
+		"id_name": "daofengbaobei",
+		"title": "绝命锋影",
+		"time": "2026.11.17",
+		"new_type": 0,
+		"hero_type": 4,
+		"skin_name": "绝命锋影",
+		"m_bl_link": "//pvp.qq.com/ingame/all/tobe/newheros/daofengbaobei.html",
+		"moss_id": 9709,
+		"roles": "4",
+		"extra_cold_lane": ""
+	},
+	{
+		"ename": 160,
+		"cname": "伏鹤",
+		"id_name": "fuhe",
+		"title": "天衡卦心",
+		"time": "2026.12.29",
+		"new_type": 1,
+		"hero_type": 1,
+		"skin_name": "天衡卦心",
+		"m_bl_link": "//pvp.qq.com/ingame/all/tobe/newheros/fuhe.html",
+		"moss_id": 9715,
+		"roles": "1",
+		"extra_cold_lane": ""
 	}
 ]

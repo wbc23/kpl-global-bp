@@ -5,6 +5,7 @@ import { DEFAULT_PLAYERS, LANE_BADGES, SIDE, stagesForEvent } from '../data/cons
 import { getFlow, winsNeeded } from '../bp/rules.js';
 import { createRecording, createEditRecording, createContinueRecording, recordingReducer, toViewState, teamWins, curRosterOf, rosterLockConflicts } from '../record/recording.js';
 import { blueFlipConflicts, editSaveConflicts } from '../record/checks.js';
+import { firstFive, lineupSuggestion, outsideRoster } from '../record/lineup.js';
 import { saveDraft, clearDraft, loadDrafts, hasDraftProgress } from '../record/recording.js';
 import DraftCenter from '../components/DraftCenter.jsx';
 import HeroAvatar from '../components/HeroAvatar.jsx';
@@ -571,13 +572,16 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
   const [note, setNote] = useState(prefill?.note || '');
   const [team1Id, setTeam1Id] = useState(prefill?.team1Id || '');
   const [team2Id, setTeam2Id] = useState(prefill?.team2Id || '');
-  const [roster1, setRoster1] = useState([...(prefill?.roster1 || ['', '', '', '', ''])]);
-  const [roster2, setRoster2] = useState([...(prefill?.roster2 || ['', '', '', '', ''])]);
+  // null 表示跟随建议。手输、点选、手动填入和外部预填都保留整套阵容，
+  // 即使用户把输入删空，迟到的名单也不会再次覆盖它。
+  const [manual1, setRoster1] = useState(prefill?.roster1 ?? null);
+  const [manual2, setRoster2] = useState(prefill?.roster2 ?? null);
   const [err, setErr] = useState('');
   // 用户是否手动选过赛事：慢加载时 meta 后到，默认赛事只在"未手选且无预填"时补一次
   const [userPickedEvent, setUserPickedEvent] = useState(!!prefill?.eventId);
   // 本赛事 名单+参赛队 是否都加载成功（联合就绪）：未就绪不许开始录入
-  const [evLoaded, setEvLoaded] = useState(false);
+  const [readyId, setReadyId] = useState(null);
+  const evLoaded = !!eventId && readyId === eventId;
   const [evLoadErr, setEvLoadErr] = useState('');
   // 当前赛事下各战队的大名单（点选首发用）
   const [rosters, setRosters] = useState([]);
@@ -587,16 +591,16 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
   const [activeSlot, setActiveSlot] = useState(null); // {which, i}
   const [pickHint, setPickHint] = useState(null); // { which: 1|2, text } 操作提示（只显示在对应战队一侧）
   useEffect(() => {
-    if (!eventId) { setRosters([]); setEventTeamIds(null); setEvLoaded(false); setEvLoadErr(''); return; }
+    if (!eventId) { setRosters([]); setEventTeamIds(null); setReadyId(null); setEvLoadErr(''); return; }
     // 切换瞬间先清空并置未就绪：加载窗口/失败时不沿用旧赛事数据，
     // 「开始录入」需名单+参赛队两者都成功返回才可用（防用非参赛队或旧数据开录）
     setRosters([]);
     setEventTeamIds(null);
-    setEvLoaded(false);
+    setReadyId(null);
     setEvLoadErr('');
     let alive = true;
     let doneR = false, doneT = false;
-    const mark = () => { if (alive && doneR && doneT) setEvLoaded(true); };
+    const mark = () => { if (alive && doneR && doneT) setReadyId(eventId); };
     api.rosters(Number(eventId))
       .then((r) => { if (alive) { setRosters(r); doneR = true; mark(); } })
       .catch(() => { if (alive) setEvLoadErr('本赛事大名单加载失败，请切换赛事重试'); });
@@ -616,8 +620,8 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
   // 切到有参赛名单的赛事后，已选战队若不在名单中则清掉（与 pickTeam 清残留同口径，避免旧赛事带过来的选择漏过校验）
   useEffect(() => {
     const stale = (id) => id && eventTeamIds && !eventTeamIds.includes(Number(id));
-    if (stale(team1Id)) { setTeam1Id(''); setRoster1(Array.from({ length: 5 }, () => '')); }
-    if (stale(team2Id)) { setTeam2Id(''); setRoster2(Array.from({ length: 5 }, () => '')); }
+    if (stale(team1Id)) { setTeam1Id(''); setRoster1(null); }
+    if (stale(team2Id)) { setTeam2Id(''); setRoster2(null); }
   }, [eventTeamIds]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 赛段选项按赛事赛制切换（年度总决赛=擂台赛/突围赛/淘汰赛）；当前值非法（切换赛事/带入旧偏好）回退首个
@@ -635,6 +639,18 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
     const has = new Set(rosters.map((r) => r.teamId));
     return required.filter((t) => !has.has(t.teamId ?? t.id));
   }, [meta, eventId, eventTeamIds, rosters]);
+
+  const bigRoster = (id) => evLoaded && id
+    ? rosters.find((r) => r.teamId === Number(id) && r.eventId === Number(eventId))?.players ?? null
+    : null;
+  const list1 = bigRoster(team1Id);
+  const list2 = bigRoster(team2Id);
+  const suggestion1 = useMemo(() => lineupSuggestion(seriesList, eventId, team1Id, list1),
+    [seriesList, eventId, team1Id, list1]);
+  const suggestion2 = useMemo(() => lineupSuggestion(seriesList, eventId, team2Id, list2),
+    [seriesList, eventId, team2Id, list2]);
+  const roster1 = manual1 ?? suggestion1.roster;
+  const roster2 = manual2 ?? suggestion2.roster;
 
   if (!meta) return <div className="panel empty-hint">加载基础数据…</div>;
 
@@ -654,7 +670,7 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
   const rosterInputs = (which) => {
     const roster = which === 1 ? roster1 : roster2;
     const setter = which === 1 ? setRoster1 : setRoster2;
-    const bigList = bigRoster(which);
+    const bigList = which === 1 ? list1 : list2;
     return roster.map((v, i) => (
       <div className="setup-player" key={i}>
         <span className={`lane-badge ${LANE_BADGES[i].cls}`} title={LANE_BADGES[i].full}>{LANE_BADGES[i].text}</span>
@@ -665,7 +681,7 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
           placeholder={DEFAULT_PLAYERS[i]}
           className={activeSlot?.which === which && activeSlot.i === i ? 'slot-active' : ''}
           onFocus={() => setActiveSlot({ which, i })}
-          onChange={(e) => { const next = [...roster]; next[i] = e.target.value; setter(next); }}
+          onChange={(e) => { const next = [...roster]; next[i] = e.target.value; setter(next); setPickHint(null); }}
         />
         {bigList && (
           <select
@@ -685,27 +701,11 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
     ));
   };
 
-  const bigRoster = (which) => {
-    const teamId = which === 1 ? team1Id : team2Id;
-    if (!teamId) return null;
-    return rosters.find((r) => r.teamId === Number(teamId))?.players || null;
-  };
-  const fillStarters = (which, list) => {
-    const next = Array.from({ length: 5 }, (_, i) => list[i] ?? '');
-    (which === 1 ? setRoster1 : setRoster2)(next);
-  };
-  // 选定战队后自动填入该队最近一场的首发（无历史则清空，避免残留上一队选手）
   const pickTeam = (which, id) => {
     (which === 1 ? setTeam1Id : setTeam2Id)(id);
-    const setter = which === 1 ? setRoster1 : setRoster2;
-    const L = lastLineup(id);
-    if (L) {
-      setter([...L.roster]);
-      setPickHint({ which, text: `已自动填入 ${L.date} 那场的首发，可继续手动调整` });
-    } else {
-      setter(Array.from({ length: 5 }, () => ''));
-      setPickHint(null);
-    }
+    (which === 1 ? setRoster1 : setRoster2)(null);
+    setPickHint(null);
+    setActiveSlot(null);
   };
   const pickPlayer = (which, name) => {
     const raw = which === 1 ? roster1 : roster2;
@@ -741,9 +741,10 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
     const t2 = meta.teams.find((t) => t.id === Number(team2Id));
     const ev = meta.events.find((e) => e.id === Number(eventId));
     if (!ev) return setErr('请选择或创建赛事');
+    if (!evLoaded) return setErr('请等待本赛事大名单和参赛战队加载完成');
     if (!date) return setErr('请填写比赛日期');
     if (rosterMissing.length > 0) return setErr(`本赛事还有 ${rosterMissing.length} 支战队未登记大名单（${missingNames}），请先在「大名单」页完成登记后再录入`);
-    if (!t1 || !t2) return setErr('请选择两支战队');
+    if (!t1 || !t2 || !pickableTeams.includes(t1) || !pickableTeams.includes(t2)) return setErr('请选择本赛事的两支战队');
     if (t1.id === t2.id) return setErr('两队不能相同');
     if (roster1.some((x) => !x.trim()) || roster2.some((x) => !x.trim())) return setErr('请填满双方 5 名出场选手');
     // 同队重名会让选手归属/整队锁定全部错位（indexOf 恒命中首个槽位），前后端一致拦截
@@ -759,19 +760,49 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
     }));
   };
 
-  // 某战队最近一场已录比赛的首发阵容（含逐局换人时的最终局阵容）
-  const lastLineup = (teamId) => {
-    if (!seriesList || !teamId) return null;
-    const latest = [...seriesList]
-      .filter((s) => s.team1.id === teamId || s.team2.id === teamId)
-      .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)[0];
-    if (!latest) return null;
-    const isTeam1 = latest.team1.id === teamId;
-    const lastGame = latest.games[latest.games.length - 1];
-    const roster = isTeam1
-      ? (lastGame?.roster1 || latest.roster1)
-      : (lastGame?.roster2 || latest.roster2);
-    return Array.isArray(roster) && roster.length === 5 && roster.every((x) => x) ? { roster, date: latest.date } : null;
+  const teamForm = (which) => {
+    const blue = which === 1;
+    const roster = blue ? roster1 : roster2;
+    const list = blue ? list1 : list2;
+    const manual = blue ? manual1 : manual2;
+    const setter = blue ? setRoster1 : setRoster2;
+    const { source, last } = blue ? suggestion1 : suggestion2;
+    const outside = outsideRoster(roster, list);
+    const previousOutside = last ? outsideRoster(last.roster, list) : [];
+    const matchLabel = last && `${last.sameEvent ? '本赛事' : last.event} ${last.date} 末局`;
+    const autoHint = source === 'match' ? `已沿用${matchLabel}阵容`
+      : source === 'roster' ? '本赛事暂无出场，已按大名单前五位填入' : '';
+    return (
+      <div className={`panel setup-team ${blue ? 'team-blue' : 'team-red'}`}>
+        <TeamPicker teams={pickableTeams} value={blue ? team1Id : team2Id} onChange={(id) => pickTeam(which, id)}
+          placeholder={blue ? '搜索战队1（首局执蓝）…' : '搜索战队2…'} />
+        <RosterQuick list={list} used={roster.map((x) => x.trim())} onPick={(n) => pickPlayer(which, n)}
+          hint={manual === null ? autoHint : pickHint?.which === which ? pickHint.text : ''} />
+        <div className="roster-title">
+          <span>出场阵容（按位置 1-5 顺序）</span>
+          <span className="roster-title-actions">
+            {list && (
+              <button className="btn btn-blue btn-sm" title="按大名单的位置顺序填入前五名选手"
+                onClick={() => { setter(firstFive(list)); setPickHint({ which, text: '已填入本赛事大名单前五位' }); }}>
+                填入前五首发
+              </button>
+            )}
+            {last && (
+              <button className="btn btn-gold btn-sm" title={`${matchLabel} · ${last.roster.join('、')}`}
+                onClick={() => { setter([...last.roster]); setPickHint({ which, text: `已填入${matchLabel}阵容` }); }}>
+                {last.sameEvent ? '上一场阵容' : '历史阵容'}
+              </button>
+            )}
+          </span>
+        </div>
+        {outside.length > 0 ? (
+          <div className="lineup-warning" role="status">请核对出场阵容，{outside.join('、')} 不在本队本赛事大名单中。</div>
+        ) : manual === null && previousOutside.length > 0 && (
+          <div className="lineup-notice">历史阵容中的 {previousOutside.join('、')} 未列入本届名单。</div>
+        )}
+        {rosterInputs(which)}
+      </div>
+    );
   };
 
   return (
@@ -787,7 +818,10 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
 
         <div className="setup-row">
           <span className="setup-label">赛事</span>
-          <select value={eventId} onChange={(e) => { setUserPickedEvent(true); setEventId(e.target.value); }}>
+          <select value={eventId} onChange={(e) => {
+            setUserPickedEvent(true); setEventId(e.target.value);
+            setRoster1(null); setRoster2(null); setPickHint(null); setActiveSlot(null); setErr('');
+          }}>
             <option value="">请选择…</option>
             {meta.events.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
           </select>
@@ -820,76 +854,13 @@ function RecordForm({ meta, prefill, seriesList, onCancel, onStart, onMetaChange
         </div>
 
         <div className="setup-teams">
-          <div className={`panel setup-team team-blue`}>
-            <TeamPicker teams={pickableTeams} value={team1Id} onChange={(id) => pickTeam(1, id)} placeholder="搜索战队1（首局执蓝）…" />
-            <RosterQuick
-              list={bigRoster(1)}
-              used={roster1.map((x) => x.trim())}
-              onPick={(n) => pickPlayer(1, n)}
-              hint={pickHint?.which === 1 ? pickHint.text : ''}
-            />
-            <div className="roster-title">
-              <span>出场阵容（按位置 1-5 顺序）</span>
-              <span className="roster-title-actions">
-                {bigRoster(1) && (
-                  <button
-                    className="btn btn-blue btn-sm"
-                    title="按大名单的位置顺序填入前五名选手"
-                    onClick={() => { fillStarters(1, bigRoster(1)); setPickHint(null); }}
-                  >
-                    填入前五首发
-                  </button>
-                )}
-                {lastLineup(meta.teams.find((t) => t.id === Number(team1Id))?.id) && (
-                  <button
-                    className="btn btn-gold btn-sm"
-                    title="填入该战队最近一场已录比赛的首发阵容"
-                    onClick={() => { const L = lastLineup(meta.teams.find((t) => t.id === Number(team1Id))?.id); if (L) { setRoster1([...L.roster]); setPickHint({ which: 1, text: `已填入 ${L.date} 那场的首发` }); } }}
-                  >
-                    上一场首发
-                  </button>
-                )}
-              </span>
-            </div>
-            {rosterInputs(1)}
-          </div>
+          {teamForm(1)}
           <div className="setup-vs">VS</div>
-          <div className={`panel setup-team team-red`}>
-            <TeamPicker teams={pickableTeams} value={team2Id} onChange={(id) => pickTeam(2, id)} placeholder="搜索战队2…" />
-            <RosterQuick
-              list={bigRoster(2)}
-              used={roster2.map((x) => x.trim())}
-              onPick={(n) => pickPlayer(2, n)}
-              hint={pickHint?.which === 2 ? pickHint.text : ''}
-            />
-            <div className="roster-title">
-              <span>出场阵容（按位置 1-5 顺序）</span>
-              <span className="roster-title-actions">
-                {bigRoster(2) && (
-                  <button
-                    className="btn btn-blue btn-sm"
-                    title="按大名单的位置顺序填入前五名选手"
-                    onClick={() => { fillStarters(2, bigRoster(2)); setPickHint(null); }}
-                  >
-                    填入前五首发
-                  </button>
-                )}
-                {lastLineup(meta.teams.find((t) => t.id === Number(team2Id))?.id) && (
-                  <button
-                    className="btn btn-gold btn-sm"
-                    title="填入该战队最近一场已录比赛的首发阵容"
-                    onClick={() => { const L = lastLineup(meta.teams.find((t) => t.id === Number(team2Id))?.id); if (L) { setRoster2([...L.roster]); setPickHint({ which: 2, text: `已填入 ${L.date} 那场的首发` }); } }}
-                  >
-                    上一场首发
-                  </button>
-                )}
-              </span>
-            </div>
-            {rosterInputs(2)}
-          </div>
+          {teamForm(2)}
         </div>
 
-        {eventId && rosterMissing.length > 0 && (
+        {eventId && !evLoaded && !evLoadErr && <div className="dim">正在加载本赛事大名单与参赛战队…</div>}
+        {evLoaded && rosterMissing.length > 0 && (
           <div className="error-banner" title="录入前置条件：本赛事全部参赛战队都登记大名单">
             本赛事还有 <b>{rosterMissing.length}</b> 支战队未登记大名单（{missingNames}），
             完成登记前无法开始录入——请到「大名单」页{eventTeamIds ? '' : '（可先点「参赛战队」确定参赛队伍）'}完成登记

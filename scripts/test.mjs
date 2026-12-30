@@ -16,10 +16,13 @@ import {
   sideUsedFromGames, blueFlipConflicts, editSaveConflicts, effRoster, perspectiveGames,
 } from '../src/record/checks.js';
 import { recordingReducer } from '../src/record/recording.js';
+import { lineupSuggestion, outsideRoster } from '../src/record/lineup.js';
+import { rosterEvents, rosterChanges, playerCareers } from '../src/rosters.js';
 import { okDate, validSeriesRoster, validateSeriesPayload } from '../server/validate.mjs';
 import {
   seriesRoundKeys, groupByRound, allTeamStats, comboStats, roundDefs, customStageDefs, floorShiftRows,
   comboShiftRows, trioShiftRows, heroRivalStats, heroTrendRows, heroGameLog, heroStats, matchupStats,
+  flattenGames, allPlayerStats,
 } from '../src/analysis/compute.js';
 
 let failed = 0;
@@ -539,6 +542,91 @@ const mkRound = (seriesId, eventId, date, note = '', stage = '常规赛') => ({
     !isBlindDecider(1, 1) && !isBlindDecider(3, 3) && !isBlindDecider(5, 5) && isBlindDecider(7, 7));
 }
 
+/* ================= 大名单变动 / 选手履历 / 新建录入预填 ================= */
+{
+  const row = (eventId, teamId, players, name = '队' + teamId) =>
+    ({ eventId, event: '赛事' + eventId, teamId, team: { id: teamId, name }, players });
+  const rosters = [
+    row(1, 1, ['回归', '跨届', '早已离开']),
+    row(1, 2, ['缺席队员']),
+    row(2, 1, ['留队', '离开', '待定', '不变', '改位置', '替补甲', '替补乙'], '旧名'),
+    row(2, 3, ['回归', '重名']),
+    row(3, 1, ['留队', '回归', '新人', '不变', '重名', '替补乙', '替补甲', '改位置']),
+    row(3, 4, ['跨届', '离开', '重名']),
+  ];
+  const events = rosterEvents(rosters, [
+    { id: 2, eventId: 2, event: '赛事2', date: '2026-11-01' },
+    { id: 1, eventId: 1, event: '赛事1', date: '2026-11-01' },
+  ]);
+  const changes = rosterChanges(rosters, events, 3);
+  const change = (name) => changes.find((r) => r.name === name);
+  ok('[roster] 未开赛的新赛事优先，有比赛按末场日期和系列赛 id 排序', events.map((e) => e.id).join() === '3,2,1');
+  ok('[roster] 缺席一届仍能找到最近一次登记，原队未登记也能识别转入',
+    change('跨届').before[0].eventId === 1 && change('跨届').kind === 'move');
+  const returning = change('回归');
+  ok('[roster] 转会按最近登记的战队指向本届战队，同时保留前后位置',
+    returning.kind === 'move' && returning.before[0].teamId === 3 && returning.after[0].teamId === 1
+      && returning.before[0].position === '对抗路' && returning.after[0].position === '打野');
+  ok('[roster] 转出与转入只计一次，不能同时报待定',
+    changes.filter((r) => r.name === '离开').length === 1 && change('离开').kind === 'move');
+  ok('[roster] 首次登记与去向待定分开；原队未交名单、早已离队时不报待定',
+    change('新人').kind === 'first' && change('待定').kind === 'pending'
+      && !change('缺席队员') && !change('早已离开'));
+  ok('[roster] 首次登记保留本届战队和位置', change('新人').after[0].teamId === 1 && change('新人').after[0].position === '中路');
+  ok('[roster] 战队更名、替补调序和同队首发转替补均不计人员变动',
+    !change('留队') && !change('替补甲') && !change('改位置'));
+  ok('[roster] 同名跨队不猜转会方向', change('重名').kind === 'conflict' && change('重名').after.length === 2);
+  ok('[roster] 回看历史不引用未来名单',
+    rosterChanges(rosters, events, 1).every((r) => r.kind === 'first'));
+  const careers = playerCareers(rosters, [], events);
+  ok('[career] 未上场新队保留 0 局，缺失当前登记不沿用旧队',
+    careers.get('跨届').history[0].picks === 0 && careers.get('跨届').current[0].teamId === 4
+      && !careers.get('待定').current.length && careers.get('重名').current.length === 2);
+}
+{
+  const a = { id: 1, name: '甲队' }, b = { id: 2, name: '乙队' };
+  const base = ['上', '野', '中', '射', '辅'];
+  const changed = ['替补', ...base.slice(1)];
+  const newer = ['新上', '新野', '中', '射', '辅'];
+  const opp = ['一', '二', '三', '四', '五'];
+  const game = (no, lineup) => ({
+    id: no, gameNo: no, blue1: false, winner: no === 2 ? 'red' : 'blue',
+    roster2: lineup, draft: validFlowActions(),
+  });
+  const s = {
+    id: 5, date: '2026-10-12', eventId: 1, event: '旧赛事', team1: b, team2: a,
+    roster1: opp, roster2: base, games: [game(1, null), game(2, changed)],
+  };
+  const reset = { ...s, id: 6, games: [...s.games, game(3, null)] };
+  const next = {
+    ...s, eventId: 2, event: '新赛事', date: '2027-01-10', id: 7,
+    roster1: ['上', ...opp.slice(1)], roster2: newer, games: [game(1, null)],
+  };
+  const suggest = (matches, eventId = 1, list = newer) => lineupSuggestion(matches, eventId, a.id, list);
+  ok('[lineup] 本赛事优先，队伍 2 末局换人按显式阵容',
+    suggest([next, s]).roster.join() === changed.join() && suggest([next, s]).last.sameEvent);
+  ok('[lineup] 同日后录入优先，末局 null 回退系列赛',
+    suggest([s, reset]).roster.join() === base.join());
+  const auto = suggest([s], 2);
+  ok('[lineup] 新赛事按大名单预填，保留手动历史来源', auto.roster.join() === newer.join()
+    && auto.source === 'roster' && !auto.last.sameEvent && auto.last.roster.join() === changed.join());
+  ok('[lineup] 名单不足五人只补空，加载前不跨赛事自动带人',
+    suggest([s], 2, ['新上']).roster.join() === '新上,,,,' && suggest([s], 2, null).roster.every((p) => !p));
+  ok('[lineup] 提醒名单外选手，忽略留白和已登记的替补',
+    outsideRoster([' 上 ', '', '替补', '辅', '上'], [...newer, '替补']).join() === '上');
+  const games = flattenGames([s, next]);
+  const rosters = [{ eventId: 2, event: '新赛事', teamId: b.id, team: b, players: ['上', '新替补'] }];
+  const careers = playerCareers(rosters, games, rosterEvents(rosters, games));
+  const history = careers.get('上').history;
+  ok('[career] 换队按真实蓝红和逐局阵容拆分胜负，旧名单缺失仍有战绩',
+    history.length === 2 && history[0].teamId === 2 && history[0].picks === 1 && history[0].wins === 0
+      && history[1].teamId === 1 && history[1].picks === 1 && history[1].wins === 1
+      && careers.get('替补').history[0].wins === 0);
+  const stats = allPlayerStats(games, ['新替补', '上']);
+  ok('[career] 登记不增加出场或胜场，跨队昵称聚合保持原口径',
+    !stats.get('新替补').picks && stats.get('上').picks === 2 && stats.get('上').wins === 1);
+}
+
 /* ================= 英雄搜索（heroMatch：只做子串匹配，无子序列） ================= */
 
 {
@@ -559,6 +647,17 @@ const mkRound = (seriesId, eventId, date, note = '', stage = '常规赛') => ({
   ok('[search] 空查询恒命中、null hero 不命中', heroMatch(H.guanyu, '  ') === true && heroMatch(null, 'gy') === false);
   // 生成数据回归：多音字人工修正表（refresh-heroes.mjs 的 PY_FIX）重生成后不被丢失
   const heroesJson = JSON.parse(fs.readFileSync(new URL('../src/data/heroes.json', import.meta.url), 'utf8'));
+  for (const [id, name, role, lane, full, initials] of [
+    [646, '刀锋宝贝', '刺客', '打野', 'daofengbaobei', 'dfbb'],
+    [160, '伏鹤', '战士', '对抗路', 'fuhe', 'fh'],
+  ]) {
+    const matches = heroesJson.filter((h) => h.id === id || h.name === name);
+    const h = matches[0];
+    ok(`[heroes] ${name} 编号和名称唯一，职业${role}，主分路${lane}`,
+      matches.length === 1 && h.id === id && h.name === name && h.roles[0] === role && h.lanes[0] === lane);
+    ok(`[search] ${name} 名称、全拼和首字母均可检索`,
+      [name, full, initials].every((q) => heroMatch(h, q)));
+  }
   const gbwc = heroesJson.find((h) => h.name === '宫本武藏');
   ok('[search] 宫本武藏 py=zàng 读音（PY_FIX 修正保留）',
     !!gbwc && gbwc.py.includes('gongbenwuzang') && !gbwc.py.includes('cang'), gbwc?.py);

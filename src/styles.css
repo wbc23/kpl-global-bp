@@ -931,6 +931,9 @@ html[data-theme='dark'] .sub-chip.in { border-color: #6fce92; }
   box-shadow: 0 0 0 1px var(--gold);
 }
 .pick-hint { font-size: 11px; color: var(--gold); margin-top: 6px; }
+.lineup-warning, .lineup-notice { font-size: 12px; line-height: 1.6; white-space: normal; }
+.lineup-warning { background: var(--red-bg); color: var(--bad); border-radius: 6px; padding: 6px 9px; }
+.lineup-notice { color: var(--text-dim); }
 
 .roster-cells { display: flex; flex-wrap: wrap; gap: 4px; max-width: 520px; }
 .roster-cell {
@@ -941,6 +944,37 @@ html[data-theme='dark'] .sub-chip.in { border-color: #6fce92; }
 
 .roster-edit-grid { display: flex; flex-direction: column; gap: 6px; }
 .roster-edit-grid .setup-player input { flex: 1; }
+
+/* 人员变动明细 */
+.change-bar, .change-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.change-toggle, .career-link {
+  background: none; border: 0; padding: 3px 0; font-family: inherit; text-align: left; cursor: pointer;
+}
+.change-toggle { color: var(--gold-bright); font-size: 14px; font-weight: 700; margin-right: 8px; }
+.change-bar .btn { margin-left: auto; }
+.change-type {
+  display: inline-flex; align-items: baseline; gap: 6px; border-radius: 6px;
+  color: var(--text); background: var(--panel-2); font-size: 12px; font-family: inherit; padding: 3px 8px;
+}
+button.change-type { cursor: pointer; border: 1px solid transparent; padding: 5px 10px; }
+button.change-type:hover, button.change-type[aria-pressed=true] { border-color: currentColor; }
+button.change-type[aria-pressed=true] { box-shadow: inset 0 -2px currentColor; }
+.change-type b { font-size: 14px; font-variant-numeric: tabular-nums; }
+.change-move { color: var(--blue); background: var(--blue-bg); }
+.change-first { color: var(--good); background: color-mix(in srgb, var(--good) 10%, transparent); }
+.change-conflict { color: var(--bad); background: var(--red-bg); }
+.change-tools { margin: 13px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; }
+.change-tools input { width: 160px; }
+.change-explain, .career-note { color: var(--text-dim); font-size: 12px; line-height: 1.7; margin-bottom: 8px; }
+.change-list { max-height: 44vh; overflow: auto; }
+.change-list thead th { position: sticky; top: 0; }
+.change-list .transfer-heading { width: 58%; text-align: center; }
+.transfer-route {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+  gap: 16px; min-width: 29em;
+}
+.transfer-route > div:first-child { text-align: right; }
+.transfer-arrow { color: var(--blue); font-size: 19px; font-weight: 700; line-height: 1; }
 .pos-label { font-size: 11px; min-width: 110px; }
 
 /* ---------- 参赛战队卡片选择（大名单页弹窗） ---------- */
@@ -989,7 +1023,17 @@ html[data-theme='dark'] .sub-chip.in { border-color: #6fce92; }
 /* ---------- 选手英雄池（行内联展开） ---------- */
 .data-table tr.row-click { cursor: pointer; }
 .data-table tr.row-active td { background: var(--gold-bg); }
-.player-pool-row td { background: var(--panel-2); padding: 10px 14px; }
+.data-table .player-pool-row > td { background: var(--panel-2); padding: 14px 18px; white-space: normal; }
+.career-note b { color: var(--text); }
+.career-link { color: var(--text); max-width: none; }
+.career-link span, .career-link:hover, .career-link[aria-expanded=true] { color: var(--gold-bright); }
+.career-table {
+  width: 100%; border-spacing: 0; margin-bottom: 14px; font-size: 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden;
+}
+.career-table thead th { color: var(--text-dim); background: var(--card-bg); border-bottom-width: 1px; }
+.career-table tbody tr:last-child td { border-bottom: 0; }
+.career-table .tag-done { margin-left: 6px; padding: 1px 6px; }
 .player-pool-summary { font-size: 12px; color: var(--text-dim); margin-bottom: 8px; line-height: 1.7; }
 .player-pool-summary b { color: var(--gold); font-size: 14px; letter-spacing: 1px; }
 .player-pool-box .stat-chip.hero-top { border-color: var(--gold); }

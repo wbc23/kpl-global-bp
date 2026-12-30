@@ -35,6 +35,13 @@ export const api = {
 
   // 战队大名单（每赛事每队一份）
   rosters: (eventId) => request(`/api/rosters${eventId ? `?eventId=${eventId}` : ''}`).then((d) => d.rosters),
+  // 取消参赛时库中仍保留原名单，历史对比和当前登记只使用实际参赛队。
+  async participatingRosters(excludeEventId) {
+    const rows = (await api.rosters()).filter((r) => r.eventId !== excludeEventId);
+    const ids = [...new Set(rows.map((r) => r.eventId))];
+    const teams = new Map(await Promise.all(ids.map(async (id) => [id, await api.eventTeams(id)])));
+    return rows.filter((r) => !teams.get(r.eventId).length || teams.get(r.eventId).includes(r.teamId));
+  },
   saveRoster: (p) => request('/api/rosters', { method: 'PUT', body: p }),
   deleteRoster: (id) => request(`/api/rosters/${id}`, { method: 'DELETE' }),
 

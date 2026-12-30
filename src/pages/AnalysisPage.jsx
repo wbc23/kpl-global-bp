@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEscape } from '../app.js';
 import { api } from '../api.js';
+import { playerCareers, rosterEvents } from '../rosters.js';
 import HeroAvatar from '../components/HeroAvatar.jsx';
 import { heroMatch } from '../data/heroSearch.js';
 import { LANE_BADGES, DEFAULT_STAGES, CUSTOM_STAGE_ORDER } from '../data/constants.js';
@@ -25,19 +26,38 @@ const TABS = [
 
 export default function AnalysisPage({ heroesById }) {
   const [seriesList, setSeriesList] = useState(null);
+  const [rosters, setRosters] = useState([]);
+  const [rosterLoading, setRosterLoading] = useState(false);
+  const [rosterError, setRosterError] = useState(false);
+  const loadId = useRef(0);
   const [error, setError] = useState('');
   const [tab, setTab] = useState('overview');
   const [filters, setFilters] = useState({ eventId: '', stage: '', dateFrom: '', dateTo: '', teamId: '' });
 
   const load = async () => {
+    const id = ++loadId.current;
     try {
-      setSeriesList(await api.series());
+      const series = await api.series();
+      if (id !== loadId.current) return;
+      setSeriesList(series);
       setError('');
     } catch (e) {
-      setError(`数据服务不可达：${e.message}`);
+      if (id === loadId.current) setError(`数据服务不可达：${e.message}`);
     }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); return () => { loadId.current++; }; }, []);
+  // 参赛名单的慢请求不阻塞对局分析。列表刷新时丢弃旧请求，失败仍可查实际出场。
+  useEffect(() => {
+    if (!seriesList) return;
+    let alive = true;
+    setRosterLoading(true);
+    setRosterError(false);
+    api.participatingRosters()
+      .then((rows) => { if (alive) setRosters(rows); })
+      .catch(() => { if (alive) { setRosters([]); setRosterError(true); } })
+      .finally(() => { if (alive) setRosterLoading(false); });
+    return () => { alive = false; };
+  }, [seriesList]);
 
   const allGames = useMemo(() => (seriesList ? flattenGames(seriesList) : []), [seriesList]);
   const games = useMemo(() => filterGames(allGames, filters), [allGames, filters]);
@@ -56,12 +76,9 @@ export default function AnalysisPage({ heroesById }) {
   }, [seriesList, autoEventSet]);
 
   const distinct = (arr) => [...new Set(arr)].sort();
-  // 注意不能用 Set 去重 [id,name] 数组（引用不同去重失效），与战队下拉同样用 Map
-  const eventOptions = useMemo(() => {
-    const m = new Map();
-    for (const g of allGames) m.set(g.eventId, g.event);
-    return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  }, [allGames]);
+  const events = useMemo(() => rosterEvents(rosters, allGames), [rosters, allGames]);
+  const eventOptions = events.filter((e) => e.date || tab === 'player' || String(e.id) === filters.eventId)
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
   const stageOptions = distinct(allGames.map((g) => g.stage));
   const teamOptions = useMemo(() => {
     const m = new Map();
@@ -69,8 +86,11 @@ export default function AnalysisPage({ heroesById }) {
       m.set(g.blue.teamId, g.blue.teamName);
       m.set(g.red.teamId, g.red.teamName);
     }
+    for (const r of rosters) {
+      if (tab === 'player' || String(r.teamId) === filters.teamId) m.set(r.teamId, r.team.name);
+    }
     return [...m.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  }, [allGames]);
+  }, [allGames, rosters, tab, filters.teamId]);
 
   const seriesCount = useMemo(
     () => new Set(games.map((g) => g.seriesId)).size,
@@ -86,20 +106,25 @@ export default function AnalysisPage({ heroesById }) {
         <button className="btn btn-ghost btn-sm" onClick={load}>刷新数据</button>
       </div>
       {error && <div className="error-banner">{error}</div>}
+      {rosterError && (tab === 'player' || !allGames.length) && (
+        <div className="error-banner">大名单加载失败，仅显示实际出场记录。请点击「刷新数据」重试。</div>
+      )}
 
-      {seriesList && allGames.length === 0 && !error && (
+      {seriesList && !allGames.length && !rosters.length && !error && !rosterLoading && (
         <div className="panel empty-hint">
           暂无比赛数据。先到「比赛录入」录入几场系列赛，这里会自动生成英雄/战队/选手/组合分析。
         </div>
       )}
 
-      {allGames.length > 0 && (
+      {(allGames.length > 0 || rosters.length > 0) && (
         <>
           <div className="panel filter-bar">
             <div className="filter-inline">
               <span className="filter-label">赛事</span>
               <select value={filters.eventId} onChange={setF('eventId')}>
                 <option value="">全部</option>
+                {filters.eventId && !eventOptions.some((e) => String(e.id) === filters.eventId)
+                  && <option value={filters.eventId}>所选赛事暂无数据</option>}
                 {eventOptions.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
               </select>
               <span className="filter-label">赛段</span>
@@ -114,6 +139,8 @@ export default function AnalysisPage({ heroesById }) {
               <span className="filter-label">战队</span>
               <select value={filters.teamId} onChange={setF('teamId')}>
                 <option value="">全部</option>
+                {filters.teamId && !teamOptions.some((t) => String(t.id) === filters.teamId)
+                  && <option value={filters.teamId}>所选战队暂无数据</option>}
                 {teamOptions.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
               <button className="btn btn-ghost btn-sm" onClick={() => setFilters({ eventId: '', stage: '', dateFrom: '', dateTo: '', teamId: '' })}>清除</button>
@@ -130,7 +157,8 @@ export default function AnalysisPage({ heroesById }) {
           {tab === 'overview' && <OverviewTab games={games} seriesCount={seriesCount} heroesById={heroesById} />}
           {tab === 'hero' && <HeroTab games={games} heroesById={heroesById} />}
           {tab === 'team' && <TeamTab games={games} teams={teamOptions} heroesById={heroesById} />}
-          {tab === 'player' && <PlayerTab games={games} heroesById={heroesById} />}
+          {tab === 'player' && <PlayerTab games={games} allGames={allGames} rosters={rosters} events={events}
+            filters={filters} rosterError={rosterError} rosterLoading={rosterLoading} heroesById={heroesById} />}
           {tab === 'event' && <EventTab games={games} allGames={allGames} heroesById={heroesById} />}
         </>
       )}
@@ -283,6 +311,8 @@ function OverviewTab({ games, seriesCount, heroesById }) {
     .filter((s) => s.bp > 0)
     .sort((a, b) => b.bp - a.bp)
     .slice(0, 10), [ov]);
+
+  if (!games.length) return <div className="panel empty-hint">当前筛选下没有对局</div>;
 
   return (
     <>
@@ -1713,21 +1743,29 @@ function HeroUseTable({ rows, heroesById, showWin, showBan }) {
 }
 
 /* ================= 选手分析（需求 9：全选手一览 + 点击行展开英雄池） ================= */
-function PlayerTab({ games, heroesById }) {
+function PlayerTab({ games, allGames, rosters, events, filters, rosterError, rosterLoading, heroesById }) {
   const { sort, setSort, apply } = useSort('picks');
   const [playerQuery, setPlayerQuery] = useState('');
   const [openName, setOpenName] = useState(''); // 展开英雄池的选手
   const [visCount, setVisCount] = useState(HERO_PAGE);
   useEffect(() => { setVisCount(HERO_PAGE); }, [playerQuery]);
 
-  const rows = useMemo(() => [...allPlayerStats(games).values()].map((s) => ({
+  const careers = useMemo(() => playerCareers(rosters, allGames, events), [rosters, allGames, events]);
+  const registered = useMemo(() => {
+    // 大名单没有赛段/日期属性，带这些筛选时仍只列实际出场者。
+    if (filters.stage || filters.dateFrom || filters.dateTo) return [];
+    return rosters.filter((r) => (!filters.eventId || r.eventId === Number(filters.eventId))
+      && (!filters.teamId || r.teamId === Number(filters.teamId))).flatMap((r) => r.players);
+  }, [filters, rosters]);
+  const rows = useMemo(() => [...allPlayerStats(games, registered).values()].map((s) => ({
     ...s,
-    winRate: pct(s.wins, s.picks),
-    blueRate: pct(s.blueWins, s.blueGames),
-    redRate: pct(s.redWins, s.redGames),
+    winRate: s.picks ? pct(s.wins, s.picks) : -1,
+    blueRate: s.blueGames ? pct(s.blueWins, s.blueGames) : -1,
+    redRate: s.redGames ? pct(s.redWins, s.redGames) : -1,
     mainTeam: [...s.teamUse.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '—',
     topHeroes: [...s.heroUse.values()].sort((a, b) => b.picks - a.picks).slice(0, 3),
-  })), [games]);
+    ...careers.get(s.name),
+  })), [games, registered, careers]);
 
   const sorted = useMemo(() => apply(rows, (r) => r[sort.key]), [rows, sort, apply]);
   const q = playerQuery.trim().toLowerCase();
@@ -1738,11 +1776,12 @@ function PlayerTab({ games, heroesById }) {
   const shown = matched.slice(0, visCount);
   const remaining = matched.length - shown.length;
 
-  if (games.length === 0) return <div className="panel empty-hint">当前筛选下没有对局</div>;
+  if (rosterLoading) return <div className="panel empty-hint">正在加载选手登记信息…</div>;
+  if (!rows.length) return <div className="panel empty-hint">当前筛选下没有选手记录</div>;
 
   return (
     <Section
-      title={`选手数据（共 ${sorted.length} 名选手登场，点击表头排序；战队为出场最多者）`}
+      title={`选手数据 · ${rows.filter((r) => r.picks).length} 人出场 · ${rows.filter((r) => !r.picks).length} 人未出场`}
       extra={
         <input
           value={playerQuery}
@@ -1752,12 +1791,17 @@ function PlayerTab({ games, heroesById }) {
         />
       }
     >
+      <div className="career-note">
+        {!rosterError && <>当前登记按 <b>{events[0]?.name}</b> 大名单显示。 </>}
+        出场和英雄池随上方筛选变化，点击选手查看全部赛事的效力履历。
+      </div>
       <div className="table-wrap">
         <table className="data-table">
           <thead>
             <tr>
               <Th sort={sort} sortKey="name" setSort={setSort}>选手</Th>
-              <th>战队</th>
+              <th title="最新赛事的登记战队，不受上方筛选影响">当前登记</th>
+              <th title="当前筛选范围内出场局数最多的战队">出场最多</th>
               <Th sort={sort} sortKey="picks" setSort={setSort} title="出场局数">出场</Th>
               <Th sort={sort} sortKey="winRate" setSort={setSort} title="获胜局数 ÷ 出场局数">胜率</Th>
               <Th sort={sort} sortKey="blueRate" setSort={setSort} title="执蓝局的获胜率">蓝方胜率</Th>
@@ -1770,17 +1814,23 @@ function PlayerTab({ games, heroesById }) {
               <React.Fragment key={s.name}>
                 <tr
                   className={`row-click ${openName === s.name ? 'row-active' : ''}`}
-                  title="点击展开 / 收起英雄池"
+                  title="点击展开 / 收起效力履历与英雄池"
                   onClick={() => setOpenName(openName === s.name ? '' : s.name)}
                 >
-                  <td className="player-name">{s.name}</td>
+                  <td><button className="player-name career-link" aria-expanded={openName === s.name}>
+                    <span aria-hidden="true">{openName === s.name ? '▾' : '▸'}</span> {s.name}
+                  </button></td>
+                  <td>{rosterError ? '—' : s.current.length > 1
+                    ? <span className="red-text" title={s.current.map((r) => r.team).join('、')}>同名待核对</span>
+                    : s.current[0]?.team ?? <span className="dim">暂未登记</span>}</td>
                   <td>{s.mainTeam}</td>
                   <td className="num">{s.picks}</td>
-                  <td><WrBar value={s.winRate} /></td>
-                  <td className="num blue-text">{s.blueRate}%</td>
-                  <td className="num red-text">{s.redRate}%</td>
+                  <td>{s.picks ? <WrBar value={s.winRate} /> : '—'}</td>
+                  <td className="num blue-text">{s.blueGames ? `${s.blueRate}%` : '—'}</td>
+                  <td className="num red-text">{s.redGames ? `${s.redRate}%` : '—'}</td>
                   <td>
                     <div className="fg-chips">
+                      {!s.picks && '—'}
                       {s.topHeroes.map((u) => (
                         <span className="stat-chip" key={u.heroId}
                           title={`${heroesById[u.heroId]?.name ?? u.heroId} · ${u.picks} 场 · 胜率 ${pct(u.wins, u.picks)}%`}>
@@ -1794,7 +1844,7 @@ function PlayerTab({ games, heroesById }) {
                 </tr>
                 {openName === s.name && (
                   <tr className="player-pool-row">
-                    <td colSpan={7}>
+                    <td colSpan={8}>
                       <PlayerPoolBox s={s} heroesById={heroesById} />
                     </td>
                   </tr>
@@ -1805,7 +1855,10 @@ function PlayerTab({ games, heroesById }) {
         </table>
       </div>
       {q && (
-        <div className="mini-note" style={{ textAlign: 'center' }}>搜索匹配 {matched.length} 名选手</div>
+        <div className="mini-note" style={{ textAlign: 'center' }}>
+          搜索匹配 {matched.length} 名选手
+          {!matched.length && Object.values(filters).some(Boolean) && '，可清除顶部筛选后再查其他赛事的登记记录。'}
+        </div>
       )}
       {(remaining > 0 || visCount > HERO_PAGE) && (
         <div className="table-foot">
@@ -1823,18 +1876,39 @@ function PlayerTab({ games, heroesById }) {
   );
 }
 
-/* ---- 单选手英雄池：选手行点击后内联展开 ---- */
+/* ---- 履历始终按全量赛事展示，下方英雄池保留页面筛选 ---- */
 function PlayerPoolBox({ s, heroesById }) {
   const heroes = [...s.heroUse.values()].sort((a, b) => b.picks - a.picks);
   const teams = [...s.teamUse.entries()].sort((a, b) => b[1] - a[1]);
   const top = heroes[0];
   return (
     <div className="player-pool-box">
-      <div className="player-pool-summary">
-        <b>{s.name}</b> · 出场 {s.picks} 局 · 胜率 {s.winRate}% · 英雄池 {heroes.length} 名英雄
-        {teams.length > 0 && <> · 效力：{teams.map(([t, n]) => `${t}（${n} 局）`).join('、')}</>}
-        {top && <> · 最常用：{heroesById[top.heroId]?.name ?? top.heroId}（{top.picks} 场 {pct(top.wins, top.picks)}%）</>}
-      </div>
+      <div className="sub-title">效力履历 <span className="dim">· 全部赛事</span></div>
+      <table className="career-table">
+        <thead>
+          <tr><th>赛事</th><th>效力战队</th><th>登记位置</th><th>出场</th><th>胜 / 负</th><th>胜率</th></tr>
+        </thead>
+        <tbody>
+          {s.history.map((r) => (
+            <tr key={r.eventId + '/' + r.teamId}>
+              <td>{r.event}</td>
+              <td>{r.team} {s.current.includes(r) && <span className="tag-done">当前登记</span>}</td>
+              <td>{r.position ?? '—'}</td>
+              <td>{r.picks} 局</td>
+              <td>{r.picks ? `${r.wins} / ${r.picks - r.wins}` : '—'}</td>
+              <td>{r.picks ? `${pct(r.wins, r.picks)}%` : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="sub-title">英雄池 <span className="dim">· 当前筛选</span></div>
+      {!s.picks ? <span className="dim">当前筛选下尚未出场</span> : (
+        <div className="player-pool-summary">
+          <b>{s.name}</b> · 出场 {s.picks} 局 · 胜率 {s.winRate}% · 英雄池 {heroes.length} 名英雄
+          {teams.length > 0 && <> · 效力：{teams.map(([t, n]) => `${t}（${n} 局）`).join('、')}</>}
+          {top && <> · 最常用：{heroesById[top.heroId]?.name ?? top.heroId}（{top.picks} 场 {pct(top.wins, top.picks)}%）</>}
+        </div>
+      )}
       <div className="fg-chips">
         {heroes.map((u, i) => {
           const wr = pct(u.wins, u.picks);

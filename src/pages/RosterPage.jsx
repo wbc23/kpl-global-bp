@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useEscape } from '../app.js';
 import { DEFAULT_PLAYERS, LANE_BADGES } from '../data/constants.js';
 import { PINYIN } from '../components/TeamPicker.jsx';
+import { rosterChanges, rosterEvents } from '../rosters.js';
 
 /** 大名单管理：每赛季（赛事）确定参赛战队并为各队登记选手，录入比赛时点选首发 */
 export default function RosterPage() {
@@ -84,7 +85,9 @@ export default function RosterPage() {
   ), [meta, eventTeamIds]);
   // 分子与分母同口径：只统计当前展示的（参赛）战队中已登记名单的数量——
   // 减少参赛队后历史名单保留时，不会出现"已登记 18/12 支"的分子大于分母
-  const registered = shownTeams.filter((t) => rosterByTeam.has(t.id)).length;
+  const currentRosters = useMemo(() => shownTeams.map((t) => rosterByTeam.get(t.id))
+    .filter((r) => r?.eventId === Number(eventId)), [shownTeams, rosterByTeam, eventId]);
+  const registered = currentRosters.length;
 
   // 快捷新建赛事（与录入表单同款）：赛季开始先在此建赛事并登记名单，再去录入比赛
   const promptAddEvent = async () => {
@@ -174,6 +177,10 @@ export default function RosterPage() {
         />
       )}
 
+      {eventReady && registered > 0 && (
+        <RosterChanges key={eventId} eventId={Number(eventId)} current={currentRosters} />
+      )}
+
       {meta && meta.events.length > 0 && (
         <div className="panel table-wrap">
           <table className="data-table">
@@ -208,7 +215,10 @@ export default function RosterPage() {
                         className="btn btn-ghost btn-sm"
                         disabled={!eventReady}
                         title={eventReady ? undefined : '本赛事名单数据加载中/失败，稍候或重试'}
-                        onClick={() => setEditing({ teamId: t.id, roster: rosterByTeam.get(t.id) })}
+                        onClick={() => {
+                          setEditing({ teamId: t.id, roster: r });
+                          window.scrollTo({ top: 0, behavior: 'instant' });
+                        }}
                       >
                         {r ? '编辑' : '登记'}
                       </button>
@@ -221,6 +231,142 @@ export default function RosterPage() {
         </div>
       )}
     </div>
+  );
+}
+
+const CHANGE_LABELS = {
+  move: '转会', first: '首次登记', pending: '去向待定', conflict: '同名待核对',
+};
+
+const CHANGE_HINTS = {
+  move: '箭头从上次登记的战队指向本次登记的战队。仅凭名单无法区分永久转会和租借。',
+  first: '此前各届大名单中未出现过这些选手的昵称。',
+  pending: '原战队已提交本届名单，暂未查到这些选手的本届登记。',
+  conflict: '同一赛事有多支战队登记了相同昵称，请核对选手身份。',
+};
+
+function ChangeTable({ kind, rows }) {
+  const transfer = kind === 'move';
+  const first = kind === 'first';
+  const showKind = !transfer && !first;
+  const describe = (list, empty) => list.length
+    ? list.map((r) => <div key={r.teamId}>{r.team} <span className="dim">· {r.position}</span></div>)
+    : <span className="dim">{empty}</span>;
+  return (
+    <div className="table-wrap change-list">
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>选手</th>
+            {showKind && <th>变动</th>}
+            {!first && <th>上次赛事</th>}
+            {showKind && <th>原战队 / 位置</th>}
+            {transfer ? <th className="transfer-heading">转会去向</th> : <th>本次战队 / 位置</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ name, before, after, kind: type }) => (
+            <tr key={name}>
+              <td><b>{name}</b></td>
+              {showKind && <td><span className={`change-type change-${type}`}>{CHANGE_LABELS[type]}</span></td>}
+              {!first && <td className="dim">{before[0]?.event ?? '—'}</td>}
+              {showKind && <td>{describe(before, '无历史登记')}</td>}
+              <td>
+                {transfer ? (
+                  <div className="transfer-route">
+                    {describe(before)}
+                    <span className="transfer-arrow">→</span>
+                    {describe(after)}
+                  </div>
+                ) : describe(after, '暂未登记')}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function RosterChanges({ eventId, current }) {
+  const [history, setHistory] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState('');
+  const [team, setTeam] = useState('');
+  const [query, setQuery] = useState('');
+  useEffect(() => {
+    let alive = true;
+    setFailed(false);
+    Promise.all([api.participatingRosters(eventId), api.series()])
+      .then(([others, series]) => { if (alive) setHistory({ others, series }); })
+      .catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; };
+  }, [eventId, retry]);
+  const changes = useMemo(() => {
+    if (!history) return [];
+    const all = [...current, ...history.others];
+    return rosterChanges(all, rosterEvents(all, history.series), eventId);
+  }, [current, history, eventId]);
+  if (failed) return (
+    <div className="error-banner">人员变动加载失败，不影响名单登记。
+      <button className="btn btn-sm" onClick={() => setRetry((n) => n + 1)}>重试</button>
+    </div>
+  );
+  if (!history) return <div className="panel dim">正在比对历史大名单…</div>;
+  const teams = new Map();
+  for (const row of changes) {
+    for (const r of [...row.before, ...row.after]) teams.set(r.teamId, r.team);
+  }
+  const matchesTeam = (p) => p.teamId === Number(team);
+  const q = query.trim().toLowerCase();
+  const filtered = changes.filter((r) => (!team || r.before.some(matchesTeam) || r.after.some(matchesTeam))
+    && (!q || r.name.toLowerCase().includes(q)));
+  const rows = filtered.filter((r) => !kind || r.kind === kind);
+  return (
+    <section className="panel roster-changes">
+      <div className="change-bar">
+        <button className="change-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span aria-hidden="true">{open ? '▾' : '▸'}</span> 人员变动
+        </button>
+        {Object.entries(CHANGE_LABELS).map(([k, label]) => {
+          const count = (open ? filtered : changes).filter((r) => r.kind === k).length;
+          if (k === 'conflict' && !count && k !== kind) return null;
+          return (
+            <button key={k} aria-pressed={open && kind === k} className={`change-type change-${k}`}
+              onClick={() => { setKind(open && kind === k ? '' : k); setOpen(true); }}>
+              {label} <b>{count}</b>
+            </button>
+          );
+        })}
+        <button className="btn btn-sm btn-ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? '收起明细' : '查看明细'}
+        </button>
+      </div>
+      {open && (
+        <>
+          <div className="change-tools">
+            <select aria-label="按战队筛选人员变动" value={team} onChange={(e) => setTeam(e.target.value)}>
+              <option value="">全部战队</option>
+              {[...teams].sort((a, b) => a[1].localeCompare(b[1], 'zh')).map(([id, name]) =>
+                <option key={id} value={id}>{name}</option>)}
+            </select>
+            <input value={query} type="search" placeholder="搜索变动选手" onChange={(e) => setQuery(e.target.value)} />
+            <span className="dim">{kind ? CHANGE_LABELS[kind] : '全部变动'} · {rows.length} 人</span>
+            {(kind || team || query) && <button className="btn btn-ghost btn-sm" onClick={() => {
+              setKind(''); setTeam(''); setQuery('');
+            }}>清除筛选</button>}
+          </div>
+          <div className="change-explain">
+            {CHANGE_HINTS[kind] ?? '按昵称对比每人最近一次历史登记。选择分类可查看转会、首次登记或去向待定的选手。'}
+          </div>
+          {rows.length === 0 ? <div className="empty-hint">没有符合条件的人员变动</div> : (
+            <ChangeTable key={kind} kind={kind} rows={rows} />
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
